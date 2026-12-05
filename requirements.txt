@@ -1,8 +1,7 @@
-pygame-ce
-pymunk
-nuitka
-requests
-Pillow
-websocket-client
-customtkinter
+# Runtime dependencies of the game (pinned to the versions the tests ran against).
+pygame-ce==2.5.8
+pymunk==7.4.0
+requests==2.34.2
+Pillow==13.0.0
+websocket-client==1.9.2
 pypresence==4.6.2

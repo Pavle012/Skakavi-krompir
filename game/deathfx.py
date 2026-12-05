@@ -1,0 +1,57 @@
+"""The classic death animation: the potato tumbles off the pipes (pymunk physics)."""
+
+import math
+import random
+
+import pymunk
+
+from game import sim
+
+_rng = random.Random()
+PHYSICS_STEP = 1 / 480
+
+
+class DeathTumble:
+    def __init__(self, run: sim.Run, sprite_size: tuple[int, int], center: tuple[float, float], angle_deg: float):
+        self.space = pymunk.Space()
+        self.space.gravity = (0, 1000)
+        self.space.iterations = 20
+        self.space.sleep_time_threshold = math.inf
+        self.accumulator = 0.0
+
+        for pipe in run.visible_pipes():
+            x = pipe.x + run.scroll
+            for top, bottom in ((-600.0, pipe.top_bottom), (pipe.bottom_top, float(sim.HEIGHT + 600))):
+                body = pymunk.Body(body_type=pymunk.Body.STATIC)
+                body.position = (x + sim.PIPE_W / 2, (top + bottom) / 2)
+                shape = pymunk.Poly.create_box(body, (sim.PIPE_W, bottom - top))
+                shape.friction, shape.elasticity = 0.2, 0.5
+                self.space.add(body, shape)
+
+        moment = pymunk.moment_for_box(1, sprite_size)
+        self.body = pymunk.Body(1, moment)
+        self.body.position = center
+        self.body.velocity = (_rng.uniform(120, 180), max(run.vy * 60, 120))
+        self.body.angle = -math.radians(angle_deg)
+        self.body.angular_velocity = _rng.choice((-1, 1)) * _rng.uniform(6, 10)
+        shape = pymunk.Poly.create_box(self.body, sprite_size, radius=5)
+        shape.friction, shape.elasticity = 0.2, 0.6
+        self.space.add(self.body, shape)
+
+    def update(self, dt: float) -> None:
+        self.accumulator += min(dt, 0.1)
+        while self.accumulator >= PHYSICS_STEP:
+            self.space.step(PHYSICS_STEP)
+            self.accumulator -= PHYSICS_STEP
+
+    @property
+    def center(self) -> tuple[float, float]:
+        return self.body.position.x, self.body.position.y
+
+    @property
+    def angle(self) -> float:
+        return -math.degrees(self.body.angle)
+
+    @property
+    def finished(self) -> bool:
+        return self.body.position.y > sim.HEIGHT + 100

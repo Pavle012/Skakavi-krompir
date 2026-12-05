@@ -3,7 +3,6 @@ import threading
 import time
 import uuid
 
-
 DISCORD_APPLICATION_ID = "1573391238051266642"
 RECONNECT_SECONDS = 15
 

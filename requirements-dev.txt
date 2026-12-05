@@ -1,0 +1,7 @@
+# Development / CI tooling: tests, linting, type checking and the Nuitka build.
+-r requirements.txt
+-r requirements-server.txt
+httpx==0.29.0
+ruff==0.17.6
+mypy==2.4.1
+nuitka==4.4.1

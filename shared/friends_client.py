@@ -1,171 +1,201 @@
+"""Client for the Skakavi Krompir online service (accounts, friends, chat, scores).
+
+Accounts are optional: guests can play, post verified scores and host or join
+lobbies, but friends/chat need a signed-in account.  Signing in returns a
+session token that is sent with every authenticated request.
+"""
+
+import json
+import os
+from typing import Optional
+
 import requests
-from typing import List, Optional
+
+from shared import dependencies
 
 DIRECTORY_URL = "https://dragon-honest-directly.ngrok-free.app"
+TIMEOUT = 6
+
+_token: Optional[str] = None
+_username: Optional[str] = None
+
+# Results of login()/register()
+AUTH_OK = "ok"
+AUTH_UNKNOWN = "unknown"          # login: no such account
+AUTH_BAD_PASSWORD = "bad_password"
+AUTH_EXISTS = "exists"            # register: name already taken
+AUTH_RATE_LIMITED = "rate_limited"
+AUTH_INVALID = "invalid"
+AUTH_ERROR = "error"              # server unreachable / unexpected response
 
 
 def _url(path: str) -> str:
     return DIRECTORY_URL.rstrip("/") + path
 
 
-def auth_login_or_register(username: str, password: str = "") -> bool:
+# ---------------------------------------------------------------------------
+# Session handling
+# ---------------------------------------------------------------------------
+def set_session(username: str, token: str) -> None:
+    global _token, _username
+    _token, _username = token, username
+
+
+def clear_session() -> None:
+    global _token, _username
+    _token = _username = None
     try:
-        r = requests.post(_url("/auth/login"), json={"username": username, "password": password}, timeout=5)
-        return r.status_code == 200
-    except Exception:
-        return False
-
-
-def register_user(username: str) -> bool:
-    try:
-        r = requests.post(_url("/users/register"), json={"username": username}, timeout=5)
-        return r.status_code == 200
-    except Exception:
-        return False
-
-
-def send_chat(sender: str, recipient: str, message: str) -> bool:
-    try:
-        payload = {"sender": sender, "recipient": recipient, "message": message}
-        r = requests.post(_url("/chat/send"), json=payload, timeout=5)
-        return r.status_code == 200
-    except Exception:
-        return False
-
-
-def list_chat(username: str) -> List[dict]:
-    try:
-        r = requests.get(_url(f"/chat/{username}"), timeout=5)
-        if r.status_code == 200:
-            return r.json()
-    except Exception:
+        os.remove(_session_path())
+    except OSError:
         pass
-    return []
 
 
-def list_notifications(username: str) -> List[dict]:
+def current_user() -> Optional[str]:
+    return _username if _token else None
+
+
+def is_signed_in() -> bool:
+    return bool(_token)
+
+
+def _session_path() -> str:
+    return os.path.join(dependencies.get_user_data_dir(), "session.json")
+
+
+def save_session() -> None:
+    if not _token:
+        return
     try:
-        r = requests.get(_url(f"/notifications/{username}"), timeout=5)
-        if r.status_code == 200:
-            return r.json()
-    except Exception:
+        with open(_session_path(), "w", encoding="utf-8") as fh:
+            json.dump({"username": _username, "token": _token}, fh)
+        os.chmod(_session_path(), 0o600)
+    except OSError:
         pass
-    return []
 
 
-def mark_notifications_read(username: str, notification_id: Optional[int] = None) -> bool:
+def restore_session(username: str) -> bool:
+    """Reuse a saved token for ``username`` if the server still accepts it."""
     try:
-        payload = {"username": username, "notification_id": notification_id}
-        r = requests.post(_url("/notifications/read"), json=payload, timeout=5)
-        return r.status_code == 200
-    except Exception:
+        with open(_session_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
         return False
-
-
-def send_friend_request(requester: str, target: str, message: Optional[str] = None) -> bool:
-    try:
-        payload = {"requester": requester, "target": target, "message": message or ""}
-        r = requests.post(_url("/friends/request"), json=payload, timeout=5)
-        return r.status_code == 200
-    except Exception:
+    if data.get("username") != username or not data.get("token"):
         return False
+    set_session(username, data["token"])
+    status, _ = _request("GET", "/auth/me")
+    if status == 200:
+        return True
+    clear_session()
+    return False
 
 
-def accept_friend(requester: str, target: str) -> bool:
+# ---------------------------------------------------------------------------
+# HTTP helpers
+# ---------------------------------------------------------------------------
+def _request(method: str, path: str, payload: Optional[dict] = None, params: Optional[dict] = None):
+    """Returns ``(status_code, parsed_json_or_None)``; status 0 means unreachable."""
+    headers = {"Authorization": f"Bearer {_token}"} if _token else {}
     try:
-        payload = {"requester": requester, "target": target}
-        r = requests.post(_url("/friends/accept"), json=payload, timeout=5)
-        return r.status_code == 200
-    except Exception:
-        return False
-
-
-def remove_friend(user: str, friend: str) -> bool:
+        r = requests.request(method, _url(path), json=payload, params=params, headers=headers, timeout=TIMEOUT)
+    except requests.RequestException:
+        return 0, None
     try:
-        payload = {"user": user, "friend": friend}
-        r = requests.post(_url("/friends/remove"), json=payload, timeout=5)
-        return r.status_code == 200
-    except Exception:
-        return False
+        data = r.json()
+    except ValueError:
+        data = None
+    return r.status_code, data
 
 
-def list_friends(username: str) -> List[str]:
-    try:
-        r = requests.get(_url(f"/friends/{username}"), timeout=5)
-        if r.status_code == 200:
-            data = r.json()
-            return [d.get("friend") for d in data]
-    except Exception:
-        pass
-    return []
+def _ok(method: str, path: str, payload: Optional[dict] = None) -> bool:
+    return _request(method, path, payload)[0] == 200
 
 
-def list_friend_hosts(username: str) -> List[dict]:
-    try:
-        r = requests.get(_url(f"/hosts/friends/{username}"), timeout=5)
-        if r.status_code == 200:
-            return r.json()
-    except Exception:
-        pass
-    return []
+def _list(path: str) -> list[dict]:
+    status, data = _request("GET", path)
+    return data if status == 200 and isinstance(data, list) else []
 
 
-def list_pending_requests(username: str) -> List[dict]:
-    try:
-        r = requests.get(_url(f"/friends/requests/{username}"), timeout=5)
-        if r.status_code == 200:
-            return r.json()
-    except Exception:
-        pass
-    return []
+# ---------------------------------------------------------------------------
+# Accounts
+# ---------------------------------------------------------------------------
+def _auth(path: str, username: str, password: str, failure: dict) -> str:
+    status, data = _request("POST", path, {"username": username, "password": password})
+    if status == 200 and isinstance(data, dict) and data.get("token"):
+        set_session(data.get("username", username), data["token"])
+        return AUTH_OK
+    return failure.get(status, AUTH_ERROR)
 
 
-def reject_friend_request(requester: str, target: str) -> bool:
-    try:
-        payload = {"requester": requester, "target": target}
-        r = requests.post(_url("/friends/reject"), json=payload, timeout=5)
-        return r.status_code == 200
-    except Exception:
-        return False
+def login(username: str, password: str) -> str:
+    return _auth("/auth/login", username, password,
+                 {404: AUTH_UNKNOWN, 401: AUTH_BAD_PASSWORD, 429: AUTH_RATE_LIMITED, 400: AUTH_INVALID})
 
 
-def list_hosts() -> List[dict]:
-    try:
-        r = requests.get(_url("/hosts/list"), timeout=5)
-        if r.status_code == 200:
-            return r.json()
-    except Exception:
-        pass
-    return []
+def register(username: str, password: str) -> str:
+    return _auth("/auth/register", username, password,
+                 {409: AUTH_EXISTS, 429: AUTH_RATE_LIMITED, 400: AUTH_INVALID})
 
 
-def register_host(owner: str, host_name: str, external_ip: str, port: int, description: str = "Skakavi Krompir host") -> bool:
-    try:
-        payload = {"owner": owner, "host_name": host_name, "external_ip": external_ip, "port": port, "description": description}
-        r = requests.post(_url("/hosts/register"), json=payload, timeout=5)
-        return r.status_code == 200
-    except Exception:
-        return False
+# ---------------------------------------------------------------------------
+# Chat / notifications / friends (all use the signed-in account)
+# ---------------------------------------------------------------------------
+def send_chat(recipient: str, message: str) -> bool:
+    return _ok("POST", "/chat/send", {"recipient": recipient, "message": message})
 
 
-def unregister_host(owner: str) -> bool:
-    try:
-        payload = {"owner": owner}
-        r = requests.post(_url("/hosts/unregister"), json=payload, timeout=5)
-        return r.status_code == 200
-    except Exception:
-        return False
+def list_chat() -> list[dict]:
+    return _list("/chat")
 
 
+def list_notifications() -> list[dict]:
+    return _list("/notifications")
+
+
+def mark_notifications_read(notification_id: Optional[int] = None) -> bool:
+    return _ok("POST", "/notifications/read", {"notification_id": notification_id})
+
+
+def send_friend_request(target: str, message: Optional[str] = None) -> bool:
+    return _ok("POST", "/friends/request", {"target": target, "message": message or ""})
+
+
+def accept_friend(requester: str) -> bool:
+    return _ok("POST", "/friends/accept", {"requester": requester})
+
+
+def reject_friend_request(requester: str) -> bool:
+    return _ok("POST", "/friends/reject", {"requester": requester})
+
+
+def remove_friend(friend: str) -> bool:
+    return _ok("POST", "/friends/remove", {"friend": friend})
+
+
+def list_friends() -> list[str]:
+    return [d.get("friend") for d in _list("/friends")]
+
+
+def list_pending_requests() -> list[dict]:
+    return _list("/friends/requests")
+
+
+def list_friend_hosts() -> list[dict]:
+    return _list("/hosts/friends")
+
+
+# ---------------------------------------------------------------------------
+# Multiplayer sessions
+# ---------------------------------------------------------------------------
 def create_multiplayer_session(owner: str, host_name: str, description: str = "Skakavi Krompir host") -> Optional[dict]:
-    try:
-        payload = {"owner": owner, "host_name": host_name, "description": description}
-        r = requests.post(_url("/multiplayer/sessions"), json=payload, timeout=5)
-        if r.status_code == 200:
-            return r.json()
-    except Exception:
-        pass
-    return None
+    """Create a lobby; returns ``{"session_id", "admin_key"}`` or ``None``."""
+    status, data = _request("POST", "/multiplayer/sessions",
+                            {"owner": owner, "host_name": host_name, "description": description})
+    return data if status == 200 and isinstance(data, dict) else None
+
+
+def end_multiplayer_session(session_id: str, admin_key: str) -> bool:
+    return _ok("POST", "/multiplayer/sessions/end", {"session_id": session_id, "admin_key": admin_key})
 
 
 def multiplayer_websocket_url(session_id: str) -> str:

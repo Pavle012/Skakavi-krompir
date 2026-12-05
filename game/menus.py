@@ -1,0 +1,478 @@
+"""Menu screens: the animated overlay runner plus multiplayer, friends and chat."""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from typing import Optional
+
+import pygame
+
+from game import fx, pygame_ui
+from game.i18n import t
+from game.pygame_ui import BTN_BLUE, BTN_GOLD, BTN_GREEN, BTN_PURPLE, BTN_RED
+from shared import friends_client, multiplayer
+from shared.version import __version__
+
+WHITE = (255, 255, 255)
+
+
+def button(label: str, colors, action):
+    """Button definition tuple used by :func:`run_overlay`."""
+    return (label, colors[0], colors[1], action)
+
+
+# ---------------------------------------------------------------------------
+# Overlay runner
+# ---------------------------------------------------------------------------
+def run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=None, on_enter=None,
+                per_frame: Optional[Callable] = None, background: Optional[Callable] = None,
+                dim: int = 150, wave_title: bool = False, footer_left: str = "", footer_right: str = ""):
+    """Blocking menu. Returns the first truthy value produced by a button/callback.
+
+    ``info_lines`` may be a list or a callable returning a list (re-evaluated every frame).
+    ``background(screen, dt)`` draws behind the menu (default: a frozen copy of the screen).
+    """
+    screen = pygame_ui.get_screen()
+    if background is None:
+        frozen = screen.copy()
+
+        def background(surface, _dt):
+            surface.blit(frozen, (0, 0))
+
+    clock = pygame.time.Clock()
+    popin = fx.PopIn(0.15)
+    hover = fx.HoverAnim()
+    elapsed = 0.0
+    focus = -1
+    w, h = screen.get_size()
+
+    while True:
+        dt = clock.get_time() / 1000
+        elapsed += dt
+        if per_frame:
+            res = per_frame()
+            if res:
+                return res
+
+        lines = info_lines() if callable(info_lines) else info_lines
+        n = len(button_defs)
+        header = 110 if title else 30
+        info_h = len(lines) * 36 + (10 if lines else 0)
+        avail = h - 40 - header - info_h - 20
+        step = min(55, max(36, avail // max(1, n)))
+        btn_h = min(45, step - 8)
+        box_h = min(h - 20, header + info_h + n * step + 20)
+        box = pygame.Rect(0, 0, 450, box_h)
+        box.center = (w // 2, h // 2)
+
+        background(screen, dt)
+        if dim:
+            pygame_ui.dim_overlay(screen, dim)
+        pygame_ui.draw_rounded_rect(screen, (30, 30, 40), box, radius=20, border=2, border_color=WHITE)
+
+        title_y = box.top + 58
+        if wave_title:
+            fx.draw_wave_title(screen, title, (w // 2, title_y), 40, title_color, t=elapsed)
+        elif title:
+            pygame_ui.blit_center(screen, pygame_ui.fit_text(title, box.w - 30, 60, title_color), (w // 2, title_y))
+
+        y = box.top + header
+        for line in lines:
+            pygame_ui.blit_center(screen, pygame_ui.fit_text(line, box.w - 30, 30), (w // 2, y))
+            y += 36
+        if lines:
+            y += 10
+
+        mouse = pygame.mouse.get_pos()
+        rects = []
+        for i, (label, color, hover_color, _action) in enumerate(button_defs):
+            off_x, alpha = fx.staggered_slide(i, elapsed)
+            rect = pygame.Rect(0, 0, 320, btn_h)
+            rect.midtop = (w // 2 + off_x, y)
+            rects.append(rect)
+            hov = hover.update(i, rect.collidepoint(mouse) or i == focus, dt)
+            if alpha < 1:
+                tmp = pygame.Surface((rect.w + 12, rect.h + 12), pygame.SRCALPHA)
+                pygame_ui.draw_button(tmp, pygame.Rect(6, 6, rect.w, rect.h), label, color, hover_color, hov, 24)
+                tmp.set_alpha(int(255 * alpha))
+                screen.blit(tmp, (rect.x - 6, rect.y - 6))
+            else:
+                pygame_ui.draw_button(screen, rect, label, color, hover_color, hov, 24)
+            y += step
+
+        if footer_left:
+            screen.blit(pygame_ui.font(16).render(footer_left, True, (230, 240, 255)), (10, h - 26))
+        if footer_right:
+            surf = pygame_ui.font(16).render(footer_right, True, (230, 240, 255))
+            screen.blit(surf, (w - surf.get_width() - 10, h - 26))
+
+        popin.apply(screen)
+        pygame.display.flip()
+        clock.tick(60)
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return "exit"
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE and on_esc:
+                    res = on_esc()
+                    if res:
+                        return res
+                elif event.key in (pygame.K_DOWN, pygame.K_TAB):
+                    focus = (focus + 1) % n if n else -1
+                elif event.key == pygame.K_UP and n:
+                    focus = (focus - 1) % n
+                elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    action = button_defs[focus][3] if 0 <= focus < n else on_enter
+                    res = action() if action else None
+                    if res:
+                        return res
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for rect, bdef in zip(rects, button_defs):
+                    if rect.collidepoint(event.pos):
+                        res = bdef[3]()
+                        if res:
+                            return res
+                        break
+
+
+def message(title: str, lines: list[str], ok_label: Optional[str] = None, error: bool = False) -> None:
+    """Small blocking notice with a single OK button."""
+    colors = BTN_RED if error else BTN_BLUE
+    run_overlay(title, lines, [button(ok_label or t("common.ok"), colors, lambda: "ok")],
+                on_esc=lambda: "ok", on_enter=lambda: "ok")
+
+
+# ---------------------------------------------------------------------------
+# Account helpers
+# ---------------------------------------------------------------------------
+def ensure_signed_in(app) -> bool:
+    """Make sure friends/chat can be used; prompts for a login if needed."""
+    if friends_client.is_signed_in():
+        return True
+    message(t("account.title"), [t("account.needed")])
+    username = pygame_ui.draw_text_input(t("account.title"), t("name.label"), default=app.name, max_len=24)
+    if not username:
+        return False
+    password = pygame_ui.draw_text_input(t("account.title"), t("name.password"), password=True)
+    if not password:
+        return False
+    result = friends_client.login(username.strip(), password)
+    if result == friends_client.AUTH_UNKNOWN:
+        confirm = run_overlay(t("account.title"), [t("account.create_q", name=username.strip())], [
+            button(t("account.create"), BTN_GREEN, lambda: "yes"), button(t("common.cancel"), BTN_RED, lambda: "no")],
+            on_esc=lambda: "no")
+        if confirm != "yes":
+            return False
+        result = friends_client.register(username.strip(), password)
+    if result != friends_client.AUTH_OK:
+        message(t("account.title"), [t("name.err_server") if result == friends_client.AUTH_ERROR else t("account.failed")],
+                error=True)
+        return False
+    app.name = username.strip()
+    friends_client.save_session()
+    return True
+
+
+class _Poller:
+    """Calls ``fn`` every ``interval`` seconds on a background thread."""
+
+    def __init__(self, fn, interval: float):
+        self.fn, self.interval = fn, interval
+        self.value = []
+        self._stop = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                self.value = self.fn()
+            except Exception:
+                pass
+            self._stop.wait(self.interval)
+
+    def stop(self):
+        self._stop.set()
+
+
+# ---------------------------------------------------------------------------
+# Chat
+# ---------------------------------------------------------------------------
+def show_chat_screen(app) -> None:
+    if not ensure_signed_in(app):
+        return
+    me = friends_client.current_user() or app.name
+    friends = friends_client.list_friends()
+    if not friends:
+        message(t("chat.title"), [t("chat.need_friends")])
+        return
+
+    screen = pygame_ui.get_screen()
+    selected, draft = friends[0], ""
+    background = screen.copy()
+    clock = pygame.time.Clock()
+    popin = fx.PopIn()
+    poller = _Poller(friends_client.list_chat, 2.5)
+    elapsed = 0.0
+
+    box = pygame.Rect(0, 0, 760, 460)
+    box.center = screen.get_rect().center
+    left = pygame.Rect(box.x + 16, box.y + 56, 180, box.h - 78)
+    right = pygame.Rect(box.x + 204, box.y + 56, box.w - 220, box.h - 78)
+    input_rect = pygame.Rect(right.x + 12, right.bottom - 50, right.w - 110, 34)
+    send_rect = pygame.Rect(right.right - 82, right.bottom - 50, 70, 34)
+    back_rect = pygame.Rect(box.x + 18, box.bottom - 46, 108, 34)
+
+    def row_rect(idx):
+        return pygame.Rect(left.x + 10, left.y + 52 + idx * 40, left.w - 20, 34)
+
+    def send():
+        nonlocal draft
+        if draft.strip() and friends_client.send_chat(selected, draft.strip()):
+            draft = ""
+            poller.value = friends_client.list_chat()
+
+    try:
+        while True:
+            elapsed += clock.get_time()
+            mouse = pygame.mouse.get_pos()
+            screen.blit(background, (0, 0))
+            pygame_ui.dim_overlay(screen, 140)
+            pygame_ui.draw_rounded_rect(screen, (30, 30, 45), box, radius=16, border=2, border_color=(120, 120, 255))
+            pygame_ui.blit_center(screen, pygame_ui.font(38).render(t("chat.title"), True, (235, 235, 240)),
+                                  (box.centerx, box.y + 30))
+            pygame_ui.draw_rounded_rect(screen, (48, 50, 65), left, radius=10)
+            pygame_ui.draw_rounded_rect(screen, (28, 29, 40), right, radius=10)
+            screen.blit(pygame_ui.font(24).render(t("friends.title"), True, (190, 190, 215)), (left.x + 12, left.y + 10))
+
+            for idx, friend in enumerate(friends):
+                rr = row_rect(idx)
+                is_sel = friend == selected
+                color = (70, 76, 110) if is_sel else ((95, 110, 170) if rr.collidepoint(mouse) else (45, 47, 58))
+                pygame_ui.draw_rounded_rect(screen, color, rr, radius=8)
+                if is_sel:
+                    pygame.draw.rect(screen, (110, 210, 140), rr, width=2, border_radius=8)
+                screen.blit(pygame_ui.font(18).render(friend, True, (245, 245, 245)), (rr.x + 12, rr.y + 7))
+
+            lines = []
+            for msg in reversed(poller.value or []):
+                if msg.get("sender") == selected and msg.get("recipient") == me:
+                    lines.append(f"{selected}: {msg.get('message', '')}")
+                elif msg.get("sender") == me and msg.get("recipient") == selected:
+                    lines.append(f"{t('chat.you')}: {msg.get('message', '')}")
+            screen.blit(pygame_ui.font(24).render(selected, True, (200, 210, 225)), (right.x + 12, right.y + 12))
+            y = right.y + 50
+            for line in lines[-9:]:
+                pygame.draw.rect(screen, (50, 50, 70), (right.x + 12, y - 4, right.w - 24, 28), border_radius=6)
+                clip = pygame.Rect(0, 0, right.w - 40, 24)
+                screen.blit(pygame_ui.font(16).render(line, True, (230, 230, 235)), (right.x + 20, y), clip)
+                y += 34
+
+            pygame_ui.draw_rounded_rect(screen, (50, 50, 70), input_rect, radius=8, border=2, border_color=(110, 110, 160))
+            shown = pygame_ui.font(16).render(draft, True, (250, 250, 250))
+            i = 0
+            while shown.get_width() > input_rect.w - 20 and i < len(draft):
+                i += 1
+                shown = pygame_ui.font(16).render(draft[i:], True, (250, 250, 250))
+            screen.blit(shown, (input_rect.x + 10, input_rect.y + 8))
+            if (int(elapsed) // 450) % 2 == 0:
+                cx = input_rect.x + 12 + shown.get_width()
+                pygame.draw.line(screen, (250, 250, 250), (cx, input_rect.y + 7), (cx, input_rect.y + 27), 2)
+            pygame_ui.draw_button(screen, send_rect, t("chat.send"), (50, 180, 120), (80, 220, 150),
+                                  1.0 if send_rect.collidepoint(mouse) else 0.0, 14)
+            pygame_ui.draw_button(screen, back_rect, t("common.back"), (180, 65, 60), (220, 90, 70),
+                                  1.0 if back_rect.collidepoint(mouse) else 0.0, 14)
+
+            popin.apply(screen)
+            pygame.display.flip()
+            clock.tick(60)
+
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
+                    return
+                if event.type == pygame.KEYDOWN:
+                    if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                        send()
+                    elif event.key == pygame.K_BACKSPACE:
+                        draft = draft[:-1]
+                    elif event.unicode and event.unicode.isprintable() and len(draft) < 500:
+                        draft += event.unicode
+                elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    clicked = next((f for idx, f in enumerate(friends) if row_rect(idx).collidepoint(event.pos)), None)
+                    if clicked:
+                        selected, draft = clicked, ""
+                    elif send_rect.collidepoint(event.pos):
+                        send()
+                    elif back_rect.collidepoint(event.pos):
+                        return
+    finally:
+        poller.stop()
+
+
+# ---------------------------------------------------------------------------
+# Friends
+# ---------------------------------------------------------------------------
+def show_friends_menu() -> Optional[str]:
+    return run_overlay(t("friends.title"), [t("friends.subtitle")], [
+        button(t("friends.view"), BTN_BLUE, lambda: "view"),
+        button(t("friends.inbox"), BTN_GOLD, lambda: "inbox"),
+        button(t("friends.hosts"), BTN_GREEN, lambda: "hosts"),
+        button(t("friends.add"), BTN_PURPLE, lambda: "add"),
+        button(t("common.back"), BTN_RED, lambda: "back"),
+    ], on_esc=lambda: "back")
+
+
+def show_friend_list() -> None:
+    friends = friends_client.list_friends()
+    if not friends:
+        message(t("friends.title"), [t("friends.none")])
+        return
+    pygame_ui.draw_scrollable_list(t("friends.title"), [(f,) for f in friends], [(t("friends.col_friend"), 1.0)],
+                                   close_label=t("common.back"))
+
+
+def show_add_friend() -> None:
+    target = pygame_ui.draw_text_input(t("friends.add"), t("friends.add_prompt"), max_len=24)
+    if not target:
+        return
+    ok = friends_client.send_friend_request(target.strip())
+    message(t("friends.request_title"), [t("friends.sent", name=target) if ok else t("friends.send_failed")], error=not ok)
+
+
+def show_friend_inbox() -> None:
+    pending = friends_client.list_pending_requests()
+    if not pending:
+        message(t("friends.inbox"), [t("friends.no_pending")])
+        return
+    rows = [(p.get("requester"), p.get("message") or "") for p in pending]
+    sel = pygame_ui.draw_scrollable_list(
+        t("friends.inbox"), rows, [(t("friends.col_requester"), 0.4), (t("friends.col_message"), 0.6)],
+        action_buttons_per_row=[
+            {"label": t("friends.accept"), "color": (46, 204, 113), "hover": (39, 174, 96), "value": "accept"},
+            {"label": t("friends.reject"), "color": (231, 76, 60), "hover": (192, 57, 43), "value": "reject"}],
+        close_label=t("common.back"))
+    if sel is None:
+        return
+    row_idx, action = sel
+    requester = rows[row_idx][0]
+    ok = (friends_client.accept_friend(requester) if action == "accept"
+          else friends_client.reject_friend_request(requester))
+    key = ("friends.accepted" if action == "accept" else "friends.rejected") if ok else "friends.action_failed"
+    message(t("friends.inbox"), [t(key, name=requester)], error=not ok)
+
+
+def show_friend_hosts() -> Optional[str]:
+    hosts = friends_client.list_friend_hosts()
+    if not hosts:
+        message(t("friends.hosts_title"), [t("friends.no_hosts")])
+        return None
+    rows = [(h.get("host_name") or "", h.get("owner") or "", h.get("description") or "") for h in hosts]
+    sel = pygame_ui.draw_scrollable_list(
+        t("friends.hosts_title"), rows,
+        [(t("friends.col_host"), 0.4), (t("friends.col_owner"), 0.25), (t("friends.col_desc"), 0.35)],
+        action_buttons_per_row=[{"label": t("friends.connect"), "color": (46, 204, 113), "hover": (39, 174, 96),
+                                 "value": "connect"}],
+        close_label=t("common.back"))
+    if sel and sel[1] == "connect":
+        return hosts[sel[0]].get("session_id")
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Multiplayer
+# ---------------------------------------------------------------------------
+def show_lobby_screen(app, client: multiplayer.GameClient, is_admin: bool):
+    def on_start():
+        if is_admin:
+            client.admin_start()
+
+    def leave():
+        app.leave_multiplayer()
+        return "back"
+
+    def lobby_callback():
+        if client.should_start_game:
+            client.should_start_game = False
+            return "start"
+        if client.connection_error or client.was_kicked:
+            app.leave_multiplayer()
+            return "kicked"
+        return None
+
+    def info():
+        names = [f"{client.name} {t('lobby.you')}"] + [p["name"] for p in client.remote_players.values()]
+        app.discord.update(t("presence.lobby"), t("presence.players", count=len(names)), join_secret=client.session_id)
+        return [t("lobby.players", count=len(names))] + names[:5]
+
+    buttons = []
+    if is_admin:
+        buttons.append(button(t("lobby.start"), BTN_GREEN, on_start))
+    buttons.append(button(t("lobby.disconnect"), BTN_RED, leave))
+    return run_overlay(t("lobby.title"), info, buttons, on_esc=leave, per_frame=lobby_callback)
+
+
+def _join(app, session_id: str, admin_key: Optional[str] = None):
+    client = multiplayer.GameClient(session_id, app.name, admin_key)
+    if client.connect():
+        app.mp_client = client
+        return show_lobby_screen(app, client, bool(admin_key))
+    message(t("mp.title"), [t("mp.connect_failed")], error=True)
+    return None
+
+
+def join_session(app, session_id: str):
+    """Join someone else's lobby (also used for Discord invites)."""
+    return _join(app, session_id)
+
+
+def handle_multiplayer(app) -> Optional[str]:
+    """Multiplayer hub. Returns ``"start"`` when a game should begin, else ``None``."""
+    app.discord.update(t("presence.mp"), t("presence.browsing"))
+    while True:
+        choice = run_overlay(t("mp.title"), [t("mp.subtitle")], [
+            button(t("mp.host"), BTN_BLUE, lambda: "create"),
+            button(t("mp.join_code"), BTN_GREEN, lambda: "code"),
+            button(t("mp.chat"), BTN_PURPLE, lambda: "chat"),
+            button(t("mp.friends"), BTN_PURPLE, lambda: "friends"),
+            button(t("common.back"), BTN_RED, lambda: "back"),
+        ], on_esc=lambda: "back")
+        if choice in ("back", "kicked", "exit", None):
+            return None
+        if choice == "chat":
+            show_chat_screen(app)
+        elif choice == "create":
+            host = multiplayer.SessionHost(app.name)
+            if not host.start(owner=app.name, host_name=f"{app.name}'s host"):
+                message(t("mp.title"), [t("mp.host_failed")], error=True)
+                continue
+            app.mp_host = host
+            if _join(app, host.session_id, host.admin_key) == "start":
+                return "start"
+            app.leave_multiplayer()
+        elif choice == "code":
+            code = pygame_ui.draw_text_input(t("mp.join_code"), t("mp.code_prompt"), max_len=64)
+            if code and _join(app, code.strip()) == "start":
+                return "start"
+        elif choice == "friends" and ensure_signed_in(app):
+            while True:
+                sub = show_friends_menu()
+                if sub in (None, "back", "exit"):
+                    break
+                if sub == "view":
+                    show_friend_list()
+                elif sub == "inbox":
+                    show_friend_inbox()
+                elif sub == "add":
+                    show_add_friend()
+                elif sub == "hosts":
+                    session_id = show_friend_hosts()
+                    if session_id and _join(app, session_id) == "start":
+                        return "start"
+
+
+def main_menu_footer(app) -> tuple[str, str]:
+    left = f"v{__version__}"
+    right = app.name + (" ✓" if friends_client.is_signed_in() else "")
+    return left, right
+

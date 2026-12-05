@@ -1,0 +1,4 @@
+# Extra dependencies for running server.py (the online service).
+fastapi==0.165.1
+uvicorn==0.55.0
+websockets==17.4

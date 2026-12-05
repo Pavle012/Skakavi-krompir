@@ -1,9 +1,10 @@
 #!/bin/bash
 
+python3 -m venv .venv 2>/dev/null
 source .venv/bin/activate
 
 # 1. Install dependencies (if needed)
-pip install -r requirements.txt
+pip install -r requirements.txt nuitka==4.4.1
 
 # 2. Cleanup old builds
 rm -rf dist
@@ -16,4 +17,4 @@ python3 -m nuitka --onefile \
     --enable-plugin=tk-inter \
     --output-dir=dist \
     -o game \
-    original/main.py
+    game/main.py

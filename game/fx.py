@@ -1,0 +1,401 @@
+"""Visual effects and UI animations (everything here is purely cosmetic).
+
+Cosmetic randomness uses its own ``random.Random`` so it can never disturb the
+deterministic simulation in :mod:`game.sim`.
+"""
+
+from __future__ import annotations
+
+import colorsys
+import math
+import random
+import time
+from collections.abc import Callable
+from typing import Optional
+
+import pygame
+
+from game import fonts, sim
+
+_rng = random.Random()
+
+PERSONAL_BEST = "pb"
+WORLD_RECORD = "wr"
+
+
+# --------------------------------------------------------------------------
+# Easing
+# --------------------------------------------------------------------------
+def clamp01(t: float) -> float:
+    return max(0.0, min(1.0, t))
+
+
+def ease_out_cubic(t: float) -> float:
+    t = clamp01(t)
+    return 1 - (1 - t) ** 3
+
+
+def ease_in_out(t: float) -> float:
+    t = clamp01(t)
+    return t * t * (3 - 2 * t)
+
+
+def ease_out_back(t: float) -> float:
+    t = clamp01(t)
+    c1, c3 = 1.70158, 2.70158
+    return 1 + c3 * (t - 1) ** 3 + c1 * (t - 1) ** 2
+
+
+def lerp(a: float, b: float, t: float) -> float:
+    return a + (b - a) * t
+
+
+def lerp_color(a, b, t: float):
+    return tuple(int(lerp(x, y, t)) for x, y in zip(a, b))
+
+
+def rainbow(phase: float, s: float = 0.85, v: float = 1.0) -> tuple[int, int, int]:
+    r, g, b = colorsys.hsv_to_rgb(phase % 1.0, s, v)
+    return int(r * 255), int(g * 255), int(b * 255)
+
+
+# --------------------------------------------------------------------------
+# Small UI animation helpers
+# --------------------------------------------------------------------------
+class PopIn:
+    """Quick fade + zoom-in applied to a finished frame (call before flipping)."""
+
+    def __init__(self, duration: float = 0.18):
+        self.duration = duration
+        self.start = time.perf_counter()
+
+    @property
+    def done(self) -> bool:
+        return time.perf_counter() - self.start >= self.duration
+
+    def apply(self, screen: pygame.Surface) -> None:
+        t = (time.perf_counter() - self.start) / self.duration
+        if t >= 1.0:
+            return
+        e = ease_out_cubic(t)
+        scale = 0.94 + 0.06 * e
+        w, h = screen.get_size()
+        frame = screen.copy()
+        screen.fill((0, 0, 0))
+        scaled = pygame.transform.smoothscale(frame, (max(1, int(w * scale)), max(1, int(h * scale))))
+        scaled.set_alpha(int(255 * e))
+        screen.blit(scaled, scaled.get_rect(center=(w // 2, h // 2)))
+
+
+class HoverAnim:
+    """Smoothly animates a 0..1 hover amount per widget key."""
+
+    def __init__(self, speed: float = 12.0):
+        self.speed = speed
+        self.values: dict[object, float] = {}
+
+    def update(self, key: object, hovered: bool, dt: float) -> float:
+        cur = self.values.get(key, 0.0)
+        target = 1.0 if hovered else 0.0
+        cur += (target - cur) * min(1.0, dt * self.speed)
+        self.values[key] = cur
+        return cur
+
+
+def staggered_slide(index: int, elapsed: float, delay: float = 0.05, duration: float = 0.35) -> tuple[float, float]:
+    """(offset_x, alpha 0..1) for the ``index``-th button sliding in from the left."""
+    t = clamp01((elapsed - index * delay) / duration)
+    e = ease_out_back(t) if t < 1 else 1.0
+    return (-1.0 + e) * 80.0, clamp01(t * 1.6)
+
+
+def draw_wave_title(screen: pygame.Surface, text: str, center: tuple[int, int], size: int,
+                    color=(255, 255, 255), shadow=(20, 40, 70), t: float = 0.0, amplitude: float = 5.0) -> None:
+    """Draw ``text`` with each letter bobbing on a sine wave."""
+    font = fonts.font(size)
+    glyphs = [(ch, font.render(ch, True, color), font.render(ch, True, shadow)) for ch in text]
+    total_w = sum(g[1].get_width() for g in glyphs)
+    x = center[0] - total_w // 2
+    for i, (_ch, surf, shad) in enumerate(glyphs):
+        y = center[1] + math.sin(t * 3.0 + i * 0.55) * amplitude
+        screen.blit(shad, (x + 3, y - surf.get_height() // 2 + 3))
+        screen.blit(surf, (x, y - surf.get_height() // 2))
+        x += surf.get_width()
+
+
+# --------------------------------------------------------------------------
+# Animated menu background
+# --------------------------------------------------------------------------
+_sky_cache: dict[tuple[int, int], pygame.Surface] = {}
+
+
+def _sky(width: int, height: int) -> pygame.Surface:
+    key = (width, height)
+    if key not in _sky_cache:
+        surf = pygame.Surface(key)
+        top, bottom = (40, 150, 225), (150, 220, 248)
+        for y in range(height):
+            pygame.draw.line(surf, lerp_color(top, bottom, y / height), (0, y), (width, y))
+        _sky_cache[key] = surf
+    return _sky_cache[key]
+
+
+class MenuBackground:
+    """Drifting clouds, scrolling pipes and a bobbing potato behind the main menu."""
+
+    def __init__(self, potato: Optional[pygame.Surface], width: int = sim.WIDTH, height: int = sim.HEIGHT):
+        self.w, self.h = width, height
+        self.potato = potato
+        self.t = 0.0
+        self.scroll = 0.0
+        self.clouds = [
+            [_rng.uniform(0, width), _rng.uniform(30, 260), _rng.uniform(0.6, 1.4), _rng.uniform(8, 24)]
+            for _ in range(7)
+        ]
+        self.pipes: list[list[float]] = []  # x, gap_center, gap, color_index
+        self.spacing = 330
+        x = width + 100
+        for _ in range(6):
+            self.pipes.append(self._new_pipe(x))
+            x += self.spacing
+        self.palette = [(46, 160, 90), (200, 90, 70), (120, 80, 200), (230, 170, 40), (60, 140, 200)]
+
+    def _new_pipe(self, x: float) -> list[float]:
+        return [x, _rng.uniform(220, 380), 230.0, float(_rng.randrange(5))]
+
+    def update(self, dt: float) -> None:
+        self.t += dt
+        for c in self.clouds:
+            c[0] -= c[3] * dt
+            if c[0] < -160:
+                c[0] = self.w + 120
+                c[1] = _rng.uniform(30, 260)
+        speed = 55.0
+        for p in self.pipes:
+            p[0] -= speed * dt
+        if self.pipes and self.pipes[0][0] < -sim.PIPE_W - 20:
+            self.pipes.pop(0)
+            self.pipes.append(self._new_pipe(self.pipes[-1][0] + self.spacing))
+
+    def draw(self, screen: pygame.Surface) -> None:
+        screen.blit(_sky(self.w, self.h), (0, 0))
+        for cx, cy, scale, _ in self.clouds:
+            for dx, dy, r in ((0, 0, 26), (24, -10, 32), (52, 0, 26), (26, 8, 28)):
+                pygame.draw.circle(screen, (245, 250, 255), (int(cx + dx * scale), int(cy + dy * scale)), int(r * scale))
+        for x, center, gap, ci in self.pipes:
+            color = self.palette[int(ci)]
+            dark = lerp_color(color, (0, 0, 0), 0.25)
+            top_h = int(center - gap / 2)
+            bot_y = int(center + gap / 2)
+            pygame.draw.rect(screen, color, (int(x), 0, sim.PIPE_W, top_h))
+            pygame.draw.rect(screen, color, (int(x), bot_y, sim.PIPE_W, self.h - bot_y))
+            pygame.draw.rect(screen, dark, (int(x) - 4, top_h - 18, sim.PIPE_W + 8, 18), border_radius=3)
+            pygame.draw.rect(screen, dark, (int(x) - 4, bot_y, sim.PIPE_W + 8, 18), border_radius=3)
+        if self.potato is not None:
+            bob = math.sin(self.t * 2.2) * 18
+            angle = math.sin(self.t * 2.2 + 0.8) * 14
+            rotated = pygame.transform.rotate(self.potato, angle)
+            screen.blit(rotated, rotated.get_rect(center=(95, 300 + bob)))
+
+
+# --------------------------------------------------------------------------
+# Record celebration (replaces the physics tumble on a new best)
+# --------------------------------------------------------------------------
+class _Spark:
+    __slots__ = ("x", "y", "vx", "vy", "color", "size", "life", "max_life", "spin", "angle", "kind", "gravity")
+
+    def __init__(self, x, y, vx, vy, color, size, life, kind="confetti", gravity=420.0):
+        self.x, self.y, self.vx, self.vy = x, y, vx, vy
+        self.color, self.size = color, size
+        self.life = self.max_life = life
+        self.spin = _rng.uniform(-9, 9)
+        self.angle = _rng.uniform(0, 6.28)
+        self.kind = kind
+        self.gravity = gravity
+
+
+class RecordCelebration:
+    """A short, flashy animation shown instead of the death physics on a record."""
+
+    DURATION = 2.6
+
+    def __init__(self, kind: str, center: tuple[float, float], potato: pygame.Surface,
+                 label: str, sublabel: str = "",
+                 on_burst: Optional[Callable[[], None]] = None):
+        self.kind = kind
+        self.t = 0.0
+        self.origin = center
+        self.potato = potato
+        self.label = label
+        self.sublabel = sublabel
+        self.on_burst = on_burst
+        self.sparks: list[_Spark] = []
+        self.rings: list[tuple[float, float, float]] = []  # start_time, x, y
+        self.next_burst = 0.0
+        self.bursts_done = 0
+        self.max_bursts = 7 if kind == WORLD_RECORD else 4
+        self._flash_sent = False
+        self.finished = False
+
+    # ---- colours ----
+    def _theme(self, phase: float = 0.0):
+        if self.kind == WORLD_RECORD:
+            return rainbow(self.t * 0.8 + phase)
+        return lerp_color((255, 200, 40), (255, 240, 150), 0.5 + 0.5 * math.sin(self.t * 6 + phase))
+
+    # ---- simulation ----
+    def _burst(self, x: float, y: float, count: int, fireworks: bool) -> None:
+        for _ in range(count):
+            ang = _rng.uniform(0, math.tau)
+            speed = _rng.uniform(120, 460) if fireworks else _rng.uniform(80, 340)
+            color = rainbow(_rng.random()) if (self.kind == WORLD_RECORD or _rng.random() < 0.35) else \
+                _rng.choice(((255, 215, 0), (255, 245, 170), (255, 170, 30), (255, 255, 255)))
+            self.sparks.append(_Spark(
+                x, y, math.cos(ang) * speed, math.sin(ang) * speed - (120 if not fireworks else 0),
+                color, _rng.uniform(4, 9), _rng.uniform(0.9, 1.8),
+                kind="spark" if fireworks else "confetti", gravity=260.0 if fireworks else 420.0,
+            ))
+        if self.on_burst:
+            self.on_burst()
+
+    def update(self, dt: float) -> bool:
+        """Advance the animation. Returns True once it has finished."""
+        self.t += dt
+        if self.t < 0.02 and not self._flash_sent:
+            self._flash_sent = True
+            self.rings.append((0.0, *self.origin))
+            self._burst(self.origin[0], self.origin[1], 36, fireworks=False)
+        if self.t >= 0.35 and self.bursts_done < self.max_bursts and self.t >= self.next_burst:
+            self.bursts_done += 1
+            self.next_burst = self.t + (0.2 if self.kind == WORLD_RECORD else 0.3)
+            bx = _rng.uniform(120, sim.WIDTH - 120)
+            by = _rng.uniform(90, 330)
+            self.rings.append((self.t, bx, by))
+            self._burst(bx, by, 34 if self.kind == WORLD_RECORD else 24, fireworks=True)
+        for s in self.sparks:
+            s.life -= dt
+            s.vy += s.gravity * dt
+            s.x += s.vx * dt
+            s.y += s.vy * dt
+            s.angle += s.spin * dt
+        self.sparks = [s for s in self.sparks if s.life > 0]
+        if self.t >= self.DURATION:
+            self.finished = True
+        return self.finished
+
+    # ---- drawing ----
+    def potato_pose(self) -> tuple[float, float, float, int]:
+        """(x, y, angle, alpha) of the celebrating potato."""
+        ox, oy = self.origin
+        if self.t < 0.3:
+            return ox, oy, 0.0, 255
+        t = self.t - 0.3
+        rise = ease_out_cubic(t / 1.5)
+        x = lerp(ox, sim.WIDTH / 2, ease_in_out(t / 1.0))
+        y = lerp(oy, sim.HEIGHT * 0.36, rise) + math.sin(t * 5) * 6
+        angle = t * 540.0 * (1.0 - 0.6 * clamp01(t / 2.0))
+        fade = clamp01((self.t - (self.DURATION - 0.5)) / 0.5)
+        return x, y, angle, int(255 * (1 - fade))
+
+    def draw(self, screen: pygame.Surface) -> None:
+        w, h = screen.get_size()
+        overlay = pygame.Surface((w, h), pygame.SRCALPHA)
+
+        # Soft vignette that darkens the world a little so the effects pop.
+        dim = int(130 * ease_out_cubic(self.t / 0.5))
+        overlay.fill((10, 10, 30, dim))
+
+        # Rings / shockwaves.
+        for start, rx, ry in self.rings:
+            age = self.t - start
+            if 0 <= age < 0.9:
+                radius = int(30 + age * 520)
+                alpha = int(220 * (1 - age / 0.9))
+                col = (*self._theme(start), alpha)
+                pygame.draw.circle(overlay, col, (int(rx), int(ry)), radius, max(2, int(8 * (1 - age / 0.9))))
+
+        # Sparks and confetti.
+        for s in self.sparks:
+            a = int(255 * clamp01(s.life / s.max_life))
+            if s.kind == "spark":
+                tail = (s.x - s.vx * 0.04, s.y - s.vy * 0.04)
+                pygame.draw.line(overlay, (*s.color, a), tail, (s.x, s.y), max(2, int(s.size / 2)))
+                pygame.draw.circle(overlay, (*s.color, a), (int(s.x), int(s.y)), max(2, int(s.size / 2)))
+            else:
+                size = s.size
+                dx, dy = math.cos(s.angle) * size, math.sin(s.angle) * size
+                pts = [(s.x - dx, s.y - dy * 0.4), (s.x + dx, s.y + dy * 0.4),
+                       (s.x + dx * 0.6, s.y + dy * 0.4 + size * 0.5), (s.x - dx * 0.6, s.y - dy * 0.4 + size * 0.5)]
+                pygame.draw.polygon(overlay, (*s.color, a), pts)
+
+        # Initial white flash.
+        if self.t < 0.25:
+            flash = int(230 * (1 - self.t / 0.25))
+            overlay.fill((255, 255, 255, flash), special_flags=pygame.BLEND_RGBA_MAX)
+
+        # Screen shake on impact.
+        shake = 0
+        if self.t < 0.4:
+            shake = int(10 * (1 - self.t / 0.4))
+        ox = _rng.randint(-shake, shake) if shake else 0
+        oy = _rng.randint(-shake, shake) if shake else 0
+        screen.blit(overlay, (ox, oy))
+
+        # The potato itself.
+        px, py, angle, alpha = self.potato_pose()
+        if alpha > 0:
+            pulse = 1.0 + 0.35 * ease_out_back((self.t - 0.3) / 0.6) + 0.06 * math.sin(self.t * 12)
+            if self.t < 0.3:
+                pulse = 1.0 + 0.25 * (self.t / 0.3)
+            size = (int(self.potato.get_width() * pulse), int(self.potato.get_height() * pulse))
+            img = pygame.transform.rotate(pygame.transform.smoothscale(self.potato, size), angle)
+            img.set_alpha(alpha)
+            # Glow behind the potato.
+            side = int(max(img.get_width(), img.get_height()) * 2.4)
+            glow = pygame.Surface((side, side), pygame.SRCALPHA)
+            glow_color = self._theme(0.3)
+            for step in range(7):  # concentric translucent discs approximate a soft radial glow
+                radius = int(side / 2 * (1 - step / 7))
+                pygame.draw.circle(glow, (*glow_color, 16), glow.get_rect().center, radius)
+            glow.set_alpha(alpha)
+            screen.blit(glow, glow.get_rect(center=(px + ox, py + oy)))
+            screen.blit(img, img.get_rect(center=(px + ox, py + oy)))
+
+        self._draw_banner(screen)
+
+    def _draw_banner(self, screen: pygame.Surface) -> None:
+        w, h = screen.get_size()
+        appear = clamp01((self.t - 0.45) / 0.55)
+        if appear <= 0:
+            return
+        scale = max(0.01, ease_out_back(appear))
+        fade = clamp01((self.t - (self.DURATION - 0.4)) / 0.4)
+        alpha = int(255 * clamp01(appear * 2) * (1 - fade))
+        base = fonts.font(54)
+        color = self._theme(0.0)
+        pulse = 1.0 + 0.04 * math.sin(self.t * 9)
+        text = base.render(self.label, True, color)
+        shadow = base.render(self.label, True, (20, 20, 40))
+        size = (max(1, int(text.get_width() * scale * pulse)), max(1, int(text.get_height() * scale * pulse)))
+        text = pygame.transform.smoothscale(text, size)
+        shadow = pygame.transform.smoothscale(shadow, size)
+        text.set_alpha(alpha)
+        shadow.set_alpha(alpha)
+        cx, cy = w // 2, int(h * 0.62)
+        screen.blit(shadow, shadow.get_rect(center=(cx + 3, cy + 3)))
+        screen.blit(text, text.get_rect(center=(cx, cy)))
+        if self.sublabel:
+            small = fonts.font(28).render(self.sublabel, True, (255, 255, 255))
+            small.set_alpha(int(alpha * clamp01((self.t - 0.9) / 0.4)))
+            screen.blit(small, small.get_rect(center=(cx, cy + 52)))
+
+
+def pick_record_kind(points: int, personal_best: int, world_record: Optional[int]) -> Optional[str]:
+    """Which celebration (if any) a finished run deserves."""
+    if points < 5:
+        return None
+    if world_record is not None and points > world_record:
+        return WORLD_RECORD
+    if points > personal_best:
+        return PERSONAL_BEST
+    return None

@@ -1,0 +1,731 @@
+"""Skakavi Krompir 3 - application: boot, main menu and the fixed-timestep game loop."""
+
+from __future__ import annotations
+
+import atexit
+import json
+import os
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from typing import Optional
+
+import pygame
+
+from game import (
+    achievements,
+    controls,
+    deathfx,
+    fx,
+    menus,
+    namecheck,
+    options,
+    particles,
+    pygame_ui,
+    records,
+    render,
+    replays,
+    scores,
+    settings,
+    sim,
+)
+from game.i18n import set_language, t
+from shared import dependencies, friends_client, multiplayer
+from shared.discord_presence import DiscordPresence
+from shared.version import GAME_NAME
+
+LOGICAL_SIZE = (sim.WIDTH, sim.HEIGHT)
+WR_REFRESH_SECONDS = 60
+
+
+@dataclass
+class RunSetup:
+    """What to play: a live run, a replay to watch, or a run racing a ghost."""
+
+    cfg: sim.RunConfig
+    replay: Optional[dict] = None
+    ghost: Optional[dict] = None
+    day: Optional[str] = None
+    multiplayer: bool = False
+
+
+class App:
+    def __init__(self):
+        self.name = "Unnamed"
+        self.screen: Optional[pygame.Surface] = None
+        self.clock = pygame.time.Clock()
+        self.discord = DiscordPresence(enabled=False)
+        self.controls: Optional[controls.Controls] = None
+        self.achievements: Optional[achievements.AchievementManager] = None
+        self.potato: Optional[pygame.Surface] = None
+        self.sprites: Optional[render.SpriteCache] = None
+        self.menu_bg: Optional[fx.MenuBackground] = None
+        self.powerup_types: list = []
+        self.sounds: dict[str, Optional[pygame.mixer.Sound]] = {}
+        self.mp_client: Optional[multiplayer.GameClient] = None
+        self.mp_host: Optional[multiplayer.SessionHost] = None
+        self.wr_cache: dict[tuple, tuple[float, Optional[int]]] = {}
+        self.submit_text = ""
+
+    # ------------------------------------------------------------------
+    # Boot / shutdown
+    # ------------------------------------------------------------------
+    def boot(self) -> None:
+        s = settings.load()
+        set_language(s["language"])
+        dependencies.install_configs()
+        dependencies.load_global_icon_pil()
+
+        self.discord = DiscordPresence(enabled=s["discord_rich_presence"])
+        self.discord.start()
+        atexit.register(self.discord.stop)
+
+        pygame.init()
+        try:
+            pygame.mixer.init()
+        except pygame.error as exc:
+            print(f"Audio unavailable: {exc}")
+        self._create_display()
+        pygame.display.set_caption(GAME_NAME)
+
+        self.controls = controls.Controls()
+        self._load_potato()
+        self.powerup_types = sim.load_powerup_types(dependencies.get_assets_dir())
+        self._load_sounds()
+        self._play_music()
+
+        if s["remember_name"] and s["name"]:
+            self.name = s["name"]
+            threading.Thread(target=friends_client.restore_session, args=(self.name,), daemon=True).start()
+        else:
+            self.name = namecheck.getname()
+        self.achievements = achievements.AchievementManager()
+        self.menu_bg = fx.MenuBackground(self.potato)
+
+    def _create_display(self) -> None:
+        s = settings.load()
+        flags = pygame.SCALED | pygame.RESIZABLE
+        if s["fullscreen"]:
+            flags |= pygame.FULLSCREEN
+        try:
+            self.screen = pygame.display.set_mode(LOGICAL_SIZE, flags, vsync=1 if s["vsync"] else 0)
+        except pygame.error:
+            self.screen = pygame.display.set_mode(LOGICAL_SIZE, pygame.SCALED | pygame.RESIZABLE)
+
+    def _load_potato(self) -> None:
+        image = pygame.image.load(dependencies.get_potato_path()).convert_alpha()
+        self.potato = pygame.transform.smoothscale(image, (sim.SPRITE_W, sim.SPRITE_H))
+        pygame.display.set_icon(self.potato)
+        self.sprites = render.SpriteCache(self.potato)
+
+    def _load_sounds(self) -> None:
+        for stem in ("jump", "death", "score", "powerup"):
+            path = dependencies.find_sound(stem)
+            try:
+                self.sounds[stem] = pygame.mixer.Sound(path) if path and pygame.mixer.get_init() else None
+            except pygame.error:
+                self.sounds[stem] = None
+
+    def _play_music(self) -> None:
+        if not pygame.mixer.get_init():
+            return
+        path = dependencies.find_sound("music")
+        if not path:
+            return
+        try:
+            pygame.mixer.music.load(path)
+            pygame.mixer.music.play(-1)
+        except pygame.error:
+            return
+        self._apply_volume()
+
+    def _apply_volume(self) -> None:
+        if pygame.mixer.get_init():
+            s = settings.load()
+            pygame.mixer.music.set_volume(0 if s["muted"] else s["volume"] * 0.5)
+
+    def play_sound(self, name: str) -> None:
+        sound = self.sounds.get(name)
+        s = settings.load()
+        if sound and not s["muted"]:
+            sound.set_volume(s["volume"])
+            sound.play()
+
+    def apply_settings(self) -> None:
+        """Re-apply settings that take effect immediately after the settings screen closes."""
+        s = settings.load()
+        self.controls.refresh()
+        self._apply_volume()
+        self._load_potato()
+        self.menu_bg = fx.MenuBackground(self.potato)
+        want_full = bool(s["fullscreen"])
+        is_full = bool(pygame.display.get_surface().get_flags() & pygame.FULLSCREEN)
+        if want_full != is_full:
+            pygame.display.toggle_fullscreen()
+
+    def toggle_fullscreen(self) -> None:
+        pygame.display.toggle_fullscreen()
+        settings.set_value("fullscreen", not settings.get("fullscreen"))
+
+    def leave_multiplayer(self) -> None:
+        if self.mp_client:
+            self.mp_client.disconnect()
+            self.mp_client = None
+        if self.mp_host:
+            self.mp_host.stop()
+            self.mp_host = None
+
+    def shutdown(self) -> None:
+        self.leave_multiplayer()
+        self.dump_status("Stopped", 0, "stopped")
+        self.discord.stop()
+        pygame.quit()
+
+    @staticmethod
+    def dump_status(status_text: str, score: int, state: str) -> None:
+        """Write status.json (used by external tools / widgets)."""
+        try:
+            path = os.path.join(dependencies.get_user_data_dir(), "status.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"status": status_text, "score": score, "state": state, "timestamp": time.time()}, fh)
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------------
+    # Top level
+    # ------------------------------------------------------------------
+    def run(self) -> None:
+        self.boot()
+        try:
+            self._main_loop()
+        finally:
+            self.shutdown()
+
+    def _main_loop(self) -> None:
+        while True:
+            res = self.main_menu()
+            if res == "exit":
+                return
+            setup = self._setup_from_menu(res)
+            if setup and self.play(setup) == "exit":
+                return
+
+    @staticmethod
+    def _new_seed() -> int:
+        return int(time.time() * 1000) & (2**62 - 1)
+
+    def _setup_from_menu(self, res) -> Optional[RunSetup]:
+        if res == "start":
+            return RunSetup(settings.make_run_config(self._new_seed()))
+        if res == "daily":
+            day = sim.utc_today().isoformat()
+            cfg = sim.RunConfig.standard(sim.daily_seed(day))
+            return RunSetup(cfg, ghost=replays.best_for_day(day), day=day)
+        if res == "multiplayer":
+            if menus.handle_multiplayer(self) == "start":
+                return self._multiplayer_setup()
+            return None
+        if isinstance(res, tuple) and res[0] == "discord_join":
+            if menus.join_session(self, res[1]) == "start":
+                return self._multiplayer_setup()
+            return None
+        if isinstance(res, tuple) and res[0] in ("watch", "race"):
+            data = res[1]
+            cfg = replays.config_of(data)
+            if res[0] == "watch":
+                return RunSetup(cfg, replay=data)
+            return RunSetup(cfg, ghost=data, day=data.get("day"))
+        return None
+
+    def _multiplayer_setup(self) -> RunSetup:
+        seed = self.mp_client.current_seed if self.mp_client and self.mp_client.current_seed is not None \
+            else self._new_seed()
+        return RunSetup(sim.RunConfig.standard(seed), multiplayer=True)
+
+    def play(self, setup: RunSetup) -> str:
+        """Run (and restart) games until the player returns to the menu or quits."""
+        while True:
+            outcome = self.run_once(setup)
+            if outcome == "restart":
+                setup = self._next_setup(setup)
+                continue
+            if outcome == "menu":
+                self.leave_multiplayer()
+            return outcome
+
+    def _next_setup(self, setup: RunSetup) -> RunSetup:
+        if setup.replay:
+            return setup
+        if setup.multiplayer:
+            return self._multiplayer_setup()
+        if setup.day:
+            return RunSetup(setup.cfg, ghost=replays.best_for_day(setup.day), day=setup.day)
+        if setup.ghost:
+            return RunSetup(setup.cfg, ghost=setup.ghost, day=setup.day)
+        return RunSetup(settings.make_run_config(self._new_seed()))
+
+    # ------------------------------------------------------------------
+    # Menus
+    # ------------------------------------------------------------------
+    def main_menu(self):
+        while True:
+            res = self._main_menu_once()
+            if res != "reload":
+                return res
+
+    def _main_menu_once(self):
+        self.discord.update(t("presence.menu"), t("presence.ready"))
+        self.dump_status("Menu", 0, "menu")
+
+        def background(surface, dt):
+            self.menu_bg.update(dt)
+            self.menu_bg.draw(surface)
+
+        def poll_discord():
+            join = self.discord.take_join_request()
+            return ("discord_join", join) if join else None
+
+        def settings_action():
+            options.start()
+            self.apply_settings()
+            return "reload"
+
+        def open_scores():
+            scores.start()
+
+        def open_achievements():
+            achievements.show_achievements_gui()
+
+        def open_replays():
+            picked = replays.start()
+            return picked if picked else None
+
+        buttons = [
+            menus.button(t("menu.start"), pygame_ui.BTN_GREEN, lambda: "start"),
+            menus.button(t("menu.daily"), pygame_ui.BTN_ORANGE, lambda: "daily"),
+            menus.button(t("menu.multiplayer"), pygame_ui.BTN_PURPLE, lambda: "multiplayer"),
+            menus.button(t("menu.achievements"), ((255, 215, 0), (218, 165, 32)), open_achievements),
+            menus.button(t("menu.settings"), pygame_ui.BTN_PURPLE, settings_action),
+            menus.button(t("menu.scores"), pygame_ui.BTN_BLUE, open_scores),
+            menus.button(t("menu.replays"), pygame_ui.BTN_ORANGE, open_replays),
+            menus.button(t("menu.quit"), pygame_ui.BTN_RED, lambda: "exit"),
+        ]
+        left, right = menus.main_menu_footer(self)
+        return menus.run_overlay(
+            GAME_NAME, [], buttons, background=background, dim=30, wave_title=True,
+            on_esc=lambda: "exit", on_enter=lambda: "start", per_frame=poll_discord,
+            footer_left=left, footer_right=right,
+        )
+
+    # ------------------------------------------------------------------
+    # Records / leaderboard helpers
+    # ------------------------------------------------------------------
+    def _wr_key(self, cfg: sim.RunConfig, day: Optional[str]) -> tuple:
+        return (cfg.game_mode, cfg.difficulty, day)
+
+    def _prefetch_world_record(self, cfg: sim.RunConfig, day: Optional[str]) -> None:
+        key = self._wr_key(cfg, day)
+        cached = self.wr_cache.get(key)
+        if not cfg.is_ranked() or (cached and time.time() - cached[0] < WR_REFRESH_SECONDS):
+            return
+        self.wr_cache[key] = (time.time(), cached[1] if cached else None)
+
+        def work():
+            self.wr_cache[key] = (time.time(), scores.get_world_record(cfg.game_mode, cfg.difficulty, day))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _world_record(self, cfg: sim.RunConfig, day: Optional[str]) -> Optional[int]:
+        cached = self.wr_cache.get(self._wr_key(cfg, day))
+        return cached[1] if cached else None
+
+    def _submit_async(self, cfg: sim.RunConfig, inputs: list[int], day: Optional[str]) -> None:
+        self.submit_text = t("lose.submitting")
+
+        def work():
+            result = scores.submit_run(self.name, cfg, inputs, day)
+            if not result:
+                self.submit_text = t("lose.submit_failed")
+            elif result.get("world_record"):
+                self.submit_text = t("lose.rank_wr")
+            elif result.get("rank"):
+                self.submit_text = t("lose.rank", rank=result["rank"])
+            else:
+                self.submit_text = ""
+            self.wr_cache.pop(self._wr_key(cfg, day), None)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ------------------------------------------------------------------
+    # Pause / countdown / end-of-run screens
+    # ------------------------------------------------------------------
+    def _pause_menu(self, zen: bool) -> str:
+        def on_scores():
+            scores.start()
+
+        def on_settings():
+            options.start()
+            self.apply_settings()
+
+        def on_update():
+            from shared import updater
+            updater.start_update(sys.argv[0])
+            return "exit"
+
+        buttons = [menus.button(t("pause.resume"), pygame_ui.BTN_GREEN, lambda: "resume")]
+        if zen:
+            buttons.append(menus.button(t("pause.end_run"), pygame_ui.BTN_ORANGE, lambda: "end"))
+        buttons += [
+            menus.button(t("menu.scores"), pygame_ui.BTN_BLUE, on_scores),
+            menus.button(t("menu.settings"), pygame_ui.BTN_PURPLE, on_settings),
+        ]
+        if dependencies.is_compiled():
+            buttons.append(menus.button(t("pause.update"), pygame_ui.BTN_ORANGE, on_update))
+        buttons += [
+            menus.button(t("pause.main_menu"), pygame_ui.BTN_BLUE, lambda: "menu"),
+            menus.button(t("menu.quit"), pygame_ui.BTN_RED, lambda: "exit"),
+        ]
+        return menus.run_overlay(t("pause.title"), [], buttons, on_esc=lambda: "resume", on_enter=lambda: "resume")
+
+    def _countdown(self, frozen: pygame.Surface) -> bool:
+        """3-2-1 before resuming. Returns False if the window was closed."""
+        for number in (3, 2, 1):
+            start = time.perf_counter()
+            while (elapsed := time.perf_counter() - start) < 0.75:
+                for event in pygame.event.get():
+                    if event.type == pygame.QUIT:
+                        return False
+                self.screen.blit(frozen, (0, 0))
+                pygame_ui.dim_overlay(self.screen, 90)
+                scale = 1.6 - 0.6 * fx.ease_out_cubic(elapsed / 0.4)
+                surf = pygame_ui.font(120).render(str(number), True, (255, 255, 255))
+                surf = pygame.transform.smoothscale(surf, (int(surf.get_width() * scale), int(surf.get_height() * scale)))
+                surf.set_alpha(int(255 * (1 - fx.clamp01((elapsed - 0.5) / 0.25))))
+                pygame_ui.blit_center(self.screen, surf, (sim.WIDTH // 2, sim.HEIGHT // 2))
+                pygame.display.flip()
+                self.clock.tick(60)
+        return True
+
+    def _lose_screen(self, setup: RunSetup, run: sim.Run, record_label: str, replay_data: dict) -> str:
+        mp = setup.multiplayer
+        saved = [False]
+        extra_lines = self.achievements.pop_unlocked()
+
+        def on_save():
+            replays.save(replay_data)
+            saved[0] = True
+
+        def on_leaderboard():
+            scores.start_public(run.cfg.game_mode, run.cfg.difficulty, setup.day)
+
+        def on_stop_server():
+            self.leave_multiplayer()
+            return "menu"
+
+        buttons = []
+        if mp and self.mp_client:
+            buttons.append(menus.button(t("lose.ready"), pygame_ui.BTN_GREEN, lambda: self.mp_client.send_ready(True)))
+        elif not mp:
+            buttons.append(menus.button(t("lose.restart"), pygame_ui.BTN_GREEN, lambda: "restart"))
+        buttons.append(menus.button(t("pause.main_menu"), pygame_ui.BTN_BLUE, lambda: "menu"))
+        if not mp and run.cfg.game_mode != "Zen":
+            buttons.append(menus.button(t("lose.leaderboard"), pygame_ui.BTN_BLUE, on_leaderboard))
+        if not mp:
+            buttons.append(menus.button(t("lose.save_replay"), pygame_ui.BTN_PURPLE, on_save))
+        if self.mp_host:
+            buttons.append(menus.button(t("lose.stop_server"), pygame_ui.BTN_RED, on_stop_server))
+        buttons.append(menus.button(t("menu.quit"), pygame_ui.BTN_RED, lambda: "exit"))
+
+        def info():
+            lines = [t("lose.score", points=run.points)]
+            if record_label:
+                lines.append(record_label)
+            if saved[0]:
+                lines.append(t("lose.saved"))
+            elif self.submit_text:
+                lines.append(self.submit_text)
+            lines += [t("lose.achievement", title=title) for title in extra_lines[:2]]
+            return lines
+
+        def mp_callback():
+            if mp and self.mp_client and self.mp_client.should_start_game:
+                self.mp_client.should_start_game = False
+                return "restart"
+            return None
+
+        return menus.run_overlay(
+            t("lose.title"), info, buttons, title_color=(255, 80, 80), on_esc=lambda: "menu",
+            on_enter=(lambda: "restart") if not mp else None, per_frame=mp_callback,
+        )
+
+    # ------------------------------------------------------------------
+    # The game loop
+    # ------------------------------------------------------------------
+    def run_once(self, setup: RunSetup) -> str:
+        s = settings.load()
+        cfg = setup.cfg
+        run = sim.Run(cfg, self.powerup_types)
+        replay = setup.replay
+        mp = setup.multiplayer
+        zen = cfg.game_mode == "Zen"
+
+        replay_jumps = set(replay["inputs"]) if replay else set()
+        replay_total = int(replay.get("steps", 0)) if replay else 0
+        replay_markers = sorted(replay_jumps)
+        replay_paused, replay_speed = False, 1.0
+
+        ghost = ghost_jumps = None
+        if setup.ghost:
+            ghost = sim.Run(replays.config_of(setup.ghost), self.powerup_types)
+            ghost_jumps = set(setup.ghost["inputs"])
+
+        pipe_color = sim.pipe_color(cfg.seed)
+        fx_particles = particles.ParticleManager()
+        texts: list[render.FloatingText] = []
+        inputs: list[int] = []
+        personal_best = 0 if (replay or mp) else records.best(cfg.game_mode, cfg.difficulty, setup.day)
+        if not replay and not mp:
+            self._prefetch_world_record(cfg, setup.day)
+            self.achievements.update_stat("total_games", 1)
+        self.submit_text = ""
+
+        tumble: Optional[deathfx.DeathTumble] = None
+        celebration: Optional[fx.RecordCelebration] = None
+        record_kind: Optional[str] = None
+        dying = False
+        acc = 0.0
+        jump_latch = False
+        run_started = time.perf_counter()
+        mode_label = f"{t('mode.' + cfg.game_mode)} | {t('difficulty.' + cfg.difficulty)}"
+        if setup.day:
+            mode_label = f"{t('menu.daily')} {setup.day}"
+        jump_hint = t("hud.hint_jump", key=s["key_jump"].upper())
+
+        presence = (t("presence.replay") if replay else t("presence.mp_play") if mp
+                    else t("presence.playing", mode=t("mode." + cfg.game_mode)))
+        self.discord.update(presence)
+        self.dump_status("Playing", 0, "playing")
+        self.clock.tick()
+
+        def best_banner() -> str:
+            if replay or mp:
+                return ""
+            wr = self._world_record(cfg, setup.day)
+            text = t("hud.best", pb=personal_best)
+            return text + (f"  |  {t('hud.wr', wr=wr)}" if wr is not None else "")
+
+        def build_view(alpha: float) -> render.View:
+            remotes = []
+            if mp and self.mp_client:
+                self.mp_client.update_interpolation()
+                remotes = [render.RemotePlayer(p["name"], p["curr_x"], p["curr_y"], p["curr_rot"])
+                           for p in self.mp_client.remote_players.values() if p["alive"]]
+            info = None
+            if replay:
+                info = {"paused": replay_paused, "speed": replay_speed, "frame": run.steps,
+                        "total": replay_total, "markers": replay_markers}
+            show_hint = not replay and time.perf_counter() - run_started < 3.0 and run.steps < 180
+            return render.View(
+                run=run, alpha=alpha, sprites=self.sprites, pipe_color=pipe_color, mode_label=mode_label,
+                particles=fx_particles, texts=texts, ghost=ghost, ghost_label=t("ghost.label"), remotes=remotes,
+                hide_potato=dying, replay_info=info, hint=jump_hint if show_hint else "",
+                record_banner=best_banner(),
+            )
+
+        def fast_forward(target: int) -> None:
+            nonlocal run, acc
+            run = sim.Run(cfg, self.powerup_types)
+            for i in range(min(target, replay_total)):
+                if run.dead:
+                    break
+                run.step(i in replay_jumps)
+            texts.clear()
+            fx_particles.particles.clear()
+            acc = 0.0
+
+        def begin_death() -> None:
+            nonlocal dying, tumble, celebration, record_kind
+            dying = True
+            center = run.center
+            if not (replay or mp or zen):
+                record_kind = fx.pick_record_kind(run.points, personal_best, self._world_record(cfg, setup.day))
+            if record_kind:
+                wr_hit = record_kind == fx.WORLD_RECORD
+                celebration = fx.RecordCelebration(
+                    record_kind, center, self.potato,
+                    label=t("record.wr" if wr_hit else "record.pb"),
+                    sublabel=t("record.score", points=run.points),
+                    on_burst=lambda: self.play_sound("score"),
+                )
+            else:
+                tumble = deathfx.DeathTumble(run, (sim.SPRITE_W, sim.SPRITE_H), center, run.angle)
+            self.play_sound("death")
+            fx_particles.create_collision_effect(center[0], center[1])
+
+        def handle_events(ev: sim.StepEvents) -> None:
+            if ev.jumped:
+                self.play_sound("jump")
+                fx_particles.create_jump_effect(sim.PLAYER_X + 39, run.y + 58)
+            if ev.scored:
+                self.play_sound("score")
+            for pickup in ev.pickups:
+                self.play_sound("powerup")
+                kind = pickup["type"]
+                if kind == "score":
+                    text, color = f"+{pickup['value']}", (255, 215, 0)
+                elif kind == "invincibility":
+                    text, color = t("effect.shield"), (0, 255, 255)
+                elif pickup["value"] and pickup["value"] > 1:
+                    text, color = t("effect.speed_up"), (255, 50, 50)
+                else:
+                    text, color = t("effect.slow_mo"), (100, 100, 255)
+                px, py = run.center
+                texts.append(render.FloatingText(text, px, py - 40, color))
+                fx_particles.create_pickup_effect(px, py)
+                if not replay:
+                    self.achievements.update_stat("total_powerups", 1)
+                    self.achievements.update_stat("powerups_in_run", run.pickups_collected, incremental=False)
+            if ev.died and not dying:
+                begin_death()
+
+        while True:
+            dt = min(self.clock.tick(s["max_fps"]) / 1000, 0.1)
+            pause_requested = False
+
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    return "exit"
+                if replay and event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    bar_y = sim.HEIGHT - 50
+                    if bar_y - 6 <= event.pos[1] <= bar_y + 16 and 20 <= event.pos[0] <= sim.WIDTH - 20:
+                        fast_forward(int((event.pos[0] - 20) / (sim.WIDTH - 40) * replay_total))
+                    continue
+                if replay and event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_p:
+                        replay_paused = not replay_paused
+                    elif event.key in (pygame.K_PLUS, pygame.K_EQUALS, pygame.K_KP_PLUS):
+                        replay_speed = min(4.0, replay_speed + 0.5)
+                    elif event.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
+                        replay_speed = max(0.5, replay_speed - 0.5)
+                    elif event.key == pygame.K_r:
+                        fast_forward(0)
+                action = self.controls.classify(event)
+                if action == controls.FULLSCREEN:
+                    self.toggle_fullscreen()
+                elif action == controls.PAUSE and not dying:
+                    pause_requested = True
+                elif action == controls.FOCUS_LOST and s["auto_pause"] and not dying:
+                    pause_requested = True
+                elif action == controls.JUMP and not replay and not dying:
+                    jump_latch = True
+
+            if pause_requested:
+                build = build_view(1.0)
+                render.draw_world(self.screen, build)
+                frozen = self.screen.copy()
+                self.discord.update(t("presence.paused"))
+                self.dump_status("Paused", run.points, "paused")
+                choice = self._pause_menu(zen)
+                if choice in ("exit", "menu"):
+                    return choice
+                if choice == "end":
+                    run.force_end("quit")
+                    begin_death()
+                elif not self._countdown(frozen):
+                    return "exit"
+                self.discord.update(presence)
+                self.dump_status("Playing", run.points, "playing")
+                self.clock.tick()
+                acc, jump_latch = 0.0, False
+                continue
+
+            if mp and self.mp_client:
+                if self.mp_client.should_start_game:
+                    self.mp_client.should_start_game = False
+                    return "restart"
+                if self.mp_client.connection_error or self.mp_client.was_kicked:
+                    return "menu"
+                spin = (pygame.time.get_ticks() // 5) % 360 if dying else run.angle
+                self.mp_client.send_update(sim.PLAYER_X, run.y, spin, not dying, run.points)
+
+            if not dying:
+                if replay:
+                    acc += 0 if replay_paused else dt * replay_speed
+                else:
+                    acc += dt
+                while acc >= sim.STEP and not run.dead:
+                    acc -= sim.STEP
+                    if replay:
+                        if run.steps >= replay_total:
+                            run.force_end("end")
+                            begin_death()
+                            break
+                        jump = run.steps in replay_jumps
+                    else:
+                        jump = jump_latch
+                        jump_latch = False
+                        if jump:
+                            inputs.append(run.steps)
+                    handle_events(run.step(jump))
+                    if ghost is not None and not ghost.dead:
+                        ghost.step(ghost.steps in ghost_jumps)
+                if run.dead and not dying:
+                    begin_death()
+            else:
+                if tumble:
+                    tumble.update(dt)
+                if celebration:
+                    celebration.update(dt)
+
+            fx_particles.update(dt)
+            texts[:] = [ft for ft in texts if ft.update(dt)]
+
+            alpha = 1.0 if (dying or (replay and replay_paused)) else min(1.0, acc / sim.STEP)
+            render.draw_world(self.screen, build_view(alpha))
+            if tumble:
+                img = self.sprites.get(tumble.angle)
+                self.screen.blit(img, img.get_rect(center=tumble.center))
+            if celebration:
+                celebration.draw(self.screen)
+            pygame.display.flip()
+
+            finished = (tumble and tumble.finished) or (celebration and celebration.finished)
+            if dying and finished:
+                return self._finish_run(setup, run, inputs, record_kind)
+
+    def _finish_run(self, setup: RunSetup, run: sim.Run, inputs: list[int], record_kind: Optional[str]) -> str:
+        """After the death animation: store the score, submit it and show the end screen."""
+        cfg = setup.cfg
+        if setup.replay:
+            return menus.run_overlay(
+                t("replay.finished"), [], [
+                    menus.button(t("replay.again"), pygame_ui.BTN_GREEN, lambda: "restart"),
+                    menus.button(t("pause.main_menu"), pygame_ui.BTN_BLUE, lambda: "menu"),
+                    menus.button(t("menu.quit"), pygame_ui.BTN_RED, lambda: "exit"),
+                ], on_esc=lambda: "menu", on_enter=lambda: "restart")
+
+        self.dump_status("Game over", run.points, "dead")
+        self.discord.update(t("presence.over"))
+        self.achievements.update_stat("high_score", run.points, incremental=False)
+        if cfg.game_mode == "Zen":
+            self.achievements.update_stat("zen_high_score", run.points, incremental=False)
+
+        replay_data = replays.build(cfg, inputs, run.steps, run.points, self.name, setup.day)
+        if not setup.multiplayer:
+            records.add(run.points, self.name, cfg.game_mode, cfg.difficulty, setup.day)
+            if setup.day:
+                replays.save_best_for_day(replay_data, setup.day)
+            if cfg.is_ranked() and run.points > 0:
+                self._submit_async(cfg, inputs, setup.day)
+
+        label = ""
+        if record_kind == fx.WORLD_RECORD:
+            label = t("record.wr")
+        elif record_kind == fx.PERSONAL_BEST:
+            label = t("record.pb")
+        return self._lose_screen(setup, run, label, replay_data)
+
+
+def main() -> None:
+    App().run()

@@ -1,0 +1,1 @@
+"""Skakavi Krompir game package."""

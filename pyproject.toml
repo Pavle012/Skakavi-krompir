@@ -1,0 +1,19 @@
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["tools", "shared/updater.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501", "B008", "B905", "UP007", "UP045", "UP037"]
+
+[tool.ruff.lint.per-file-ignores]
+"main.py" = ["E402"]
+"game/main.py" = ["E402"]
+"tests/*" = ["E402"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+follow_imports = "silent"
+files = ["game/sim.py", "game/settings.py", "game/records.py", "game/replays.py", "game/i18n.py", "server.py"]

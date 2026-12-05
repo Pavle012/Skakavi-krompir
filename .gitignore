@@ -1,19 +1,32 @@
-__pycache__/*
-.venv/*
-scores.txt
-dist/*
-build/*
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+
+# Build output
+dist/
+build/
 main.spec
 *.build/
 *.dist/
 *.onefile-build/
 *.bin
 *.exe
-dist/
-__pycache__/
-*.pyc
+
+# Local state (never commit)
+settings.json
+settings.txt
+scores.db
+scores.db-*
+scores.txt
+session.json
+
+# Editors / tooling
+.vscode/
 .gemini/
 gha-creds-*.json
 GEMINI.md
 .github/copilot-instructions.md
-.vscode/*
