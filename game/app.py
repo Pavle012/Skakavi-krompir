@@ -17,11 +17,13 @@ from game import (
     achievements,
     controls,
     deathfx,
+    display,
     fx,
     menus,
     namecheck,
     options,
     particles,
+    powerfx,
     pygame_ui,
     records,
     render,
@@ -35,7 +37,6 @@ from shared import dependencies, friends_client, multiplayer
 from shared.discord_presence import DiscordPresence
 from shared.version import GAME_NAME
 
-LOGICAL_SIZE = (sim.WIDTH, sim.HEIGHT)
 WR_REFRESH_SECONDS = 60
 
 
@@ -104,14 +105,7 @@ class App:
         self.menu_bg = fx.MenuBackground(self.potato)
 
     def _create_display(self) -> None:
-        s = settings.load()
-        flags = pygame.SCALED | pygame.RESIZABLE
-        if s["fullscreen"]:
-            flags |= pygame.FULLSCREEN
-        try:
-            self.screen = pygame.display.set_mode(LOGICAL_SIZE, flags, vsync=1 if s["vsync"] else 0)
-        except pygame.error:
-            self.screen = pygame.display.set_mode(LOGICAL_SIZE, pygame.SCALED | pygame.RESIZABLE)
+        self.screen = display.init(fullscreen=bool(settings.get("fullscreen")))
 
     def _load_potato(self) -> None:
         image = pygame.image.load(dependencies.get_potato_path()).convert_alpha()
@@ -160,13 +154,12 @@ class App:
         self._load_potato()
         self.menu_bg = fx.MenuBackground(self.potato)
         want_full = bool(s["fullscreen"])
-        is_full = bool(pygame.display.get_surface().get_flags() & pygame.FULLSCREEN)
+        is_full = bool(display.canvas().get_flags() & pygame.FULLSCREEN)
         if want_full != is_full:
             pygame.display.toggle_fullscreen()
 
     def toggle_fullscreen(self) -> None:
-        pygame.display.toggle_fullscreen()
-        settings.set_value("fullscreen", not settings.get("fullscreen"))
+        settings.set_value("fullscreen", display.toggle_fullscreen())
 
     def leave_multiplayer(self) -> None:
         if self.mp_client:
@@ -327,7 +320,7 @@ class App:
     def _prefetch_world_record(self, cfg: sim.RunConfig, day: Optional[str]) -> None:
         key = self._wr_key(cfg, day)
         cached = self.wr_cache.get(key)
-        if not cfg.is_ranked() or (cached and time.time() - cached[0] < WR_REFRESH_SECONDS):
+        if cached and time.time() - cached[0] < WR_REFRESH_SECONDS:
             return
         self.wr_cache[key] = (time.time(), cached[1] if cached else None)
 
@@ -360,7 +353,7 @@ class App:
     # ------------------------------------------------------------------
     # Pause / countdown / end-of-run screens
     # ------------------------------------------------------------------
-    def _pause_menu(self, zen: bool) -> str:
+    def _pause_menu(self) -> str:
         def on_scores():
             scores.start()
 
@@ -374,8 +367,6 @@ class App:
             return "exit"
 
         buttons = [menus.button(t("pause.resume"), pygame_ui.BTN_GREEN, lambda: "resume")]
-        if zen:
-            buttons.append(menus.button(t("pause.end_run"), pygame_ui.BTN_ORANGE, lambda: "end"))
         buttons += [
             menus.button(t("menu.scores"), pygame_ui.BTN_BLUE, on_scores),
             menus.button(t("menu.settings"), pygame_ui.BTN_PURPLE, on_settings),
@@ -393,7 +384,7 @@ class App:
         for number in (3, 2, 1):
             start = time.perf_counter()
             while (elapsed := time.perf_counter() - start) < 0.75:
-                for event in pygame.event.get():
+                for event in display.events():
                     if event.type == pygame.QUIT:
                         return False
                 self.screen.blit(frozen, (0, 0))
@@ -403,7 +394,7 @@ class App:
                 surf = pygame.transform.smoothscale(surf, (int(surf.get_width() * scale), int(surf.get_height() * scale)))
                 surf.set_alpha(int(255 * (1 - fx.clamp01((elapsed - 0.5) / 0.25))))
                 pygame_ui.blit_center(self.screen, surf, (sim.WIDTH // 2, sim.HEIGHT // 2))
-                pygame.display.flip()
+                display.present()
                 self.clock.tick(60)
         return True
 
@@ -429,7 +420,7 @@ class App:
         elif not mp:
             buttons.append(menus.button(t("lose.restart"), pygame_ui.BTN_GREEN, lambda: "restart"))
         buttons.append(menus.button(t("pause.main_menu"), pygame_ui.BTN_BLUE, lambda: "menu"))
-        if not mp and run.cfg.game_mode != "Zen":
+        if not mp:
             buttons.append(menus.button(t("lose.leaderboard"), pygame_ui.BTN_BLUE, on_leaderboard))
         if not mp:
             buttons.append(menus.button(t("lose.save_replay"), pygame_ui.BTN_PURPLE, on_save))
@@ -468,7 +459,6 @@ class App:
         run = sim.Run(cfg, self.powerup_types)
         replay = setup.replay
         mp = setup.multiplayer
-        zen = cfg.game_mode == "Zen"
 
         replay_jumps = set(replay["inputs"]) if replay else set()
         replay_total = int(replay.get("steps", 0)) if replay else 0
@@ -482,6 +472,8 @@ class App:
 
         pipe_color = sim.pipe_color(cfg.seed)
         fx_particles = particles.ParticleManager()
+        fx_power = powerfx.PowerupFX()
+        started_at = time.perf_counter()
         texts: list[render.FloatingText] = []
         inputs: list[int] = []
         personal_best = 0 if (replay or mp) else records.best(cfg.game_mode, cfg.difficulty, setup.day)
@@ -530,7 +522,7 @@ class App:
                 run=run, alpha=alpha, sprites=self.sprites, pipe_color=pipe_color, mode_label=mode_label,
                 particles=fx_particles, texts=texts, ghost=ghost, ghost_label=t("ghost.label"), remotes=remotes,
                 hide_potato=dying, replay_info=info, hint=jump_hint if show_hint else "",
-                record_banner=best_banner(),
+                record_banner=best_banner(), powerfx=fx_power, time=time.perf_counter() - started_at,
             )
 
         def fast_forward(target: int) -> None:
@@ -542,13 +534,14 @@ class App:
                 run.step(i in replay_jumps)
             texts.clear()
             fx_particles.particles.clear()
+            fx_power.reset()
             acc = 0.0
 
         def begin_death() -> None:
             nonlocal dying, tumble, celebration, record_kind
             dying = True
             center = run.center
-            if not (replay or mp or zen):
+            if not (replay or mp):
                 record_kind = fx.pick_record_kind(run.points, personal_best, self._world_record(cfg, setup.day))
             if record_kind:
                 wr_hit = record_kind == fx.WORLD_RECORD
@@ -582,10 +575,12 @@ class App:
                     text, color = t("effect.slow_mo"), (100, 100, 255)
                 px, py = run.center
                 texts.append(render.FloatingText(text, px, py - 40, color))
-                fx_particles.create_pickup_effect(px, py)
+                fx_power.on_pickup(pickup)
                 if not replay:
                     self.achievements.update_stat("total_powerups", 1)
                     self.achievements.update_stat("powerups_in_run", run.pickups_collected, incremental=False)
+            for gone in ev.expired:
+                fx_power.on_expire(gone, run.center)
             if ev.died and not dying:
                 begin_death()
 
@@ -593,7 +588,7 @@ class App:
             dt = min(self.clock.tick(s["max_fps"]) / 1000, 0.1)
             pause_requested = False
 
-            for event in pygame.event.get():
+            for event in display.events():
                 if event.type == pygame.QUIT:
                     return "exit"
                 if replay and event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -626,13 +621,10 @@ class App:
                 frozen = self.screen.copy()
                 self.discord.update(t("presence.paused"))
                 self.dump_status("Paused", run.points, "paused")
-                choice = self._pause_menu(zen)
+                choice = self._pause_menu()
                 if choice in ("exit", "menu"):
                     return choice
-                if choice == "end":
-                    run.force_end("quit")
-                    begin_death()
-                elif not self._countdown(frozen):
+                if not self._countdown(frozen):
                     return "exit"
                 self.discord.update(presence)
                 self.dump_status("Playing", run.points, "playing")
@@ -668,6 +660,7 @@ class App:
                         if jump:
                             inputs.append(run.steps)
                     handle_events(run.step(jump))
+                    fx_power.on_step(run)
                     if ghost is not None and not ghost.dead:
                         ghost.step(ghost.steps in ghost_jumps)
                 if run.dead and not dying:
@@ -679,6 +672,7 @@ class App:
                     celebration.update(dt)
 
             fx_particles.update(dt)
+            fx_power.update(dt, run)
             texts[:] = [ft for ft in texts if ft.update(dt)]
 
             alpha = 1.0 if (dying or (replay and replay_paused)) else min(1.0, acc / sim.STEP)
@@ -688,7 +682,7 @@ class App:
                 self.screen.blit(img, img.get_rect(center=tumble.center))
             if celebration:
                 celebration.draw(self.screen)
-            pygame.display.flip()
+            display.present()
 
             finished = (tumble and tumble.finished) or (celebration and celebration.finished)
             if dying and finished:
@@ -708,15 +702,13 @@ class App:
         self.dump_status("Game over", run.points, "dead")
         self.discord.update(t("presence.over"))
         self.achievements.update_stat("high_score", run.points, incremental=False)
-        if cfg.game_mode == "Zen":
-            self.achievements.update_stat("zen_high_score", run.points, incremental=False)
 
         replay_data = replays.build(cfg, inputs, run.steps, run.points, self.name, setup.day)
         if not setup.multiplayer:
             records.add(run.points, self.name, cfg.game_mode, cfg.difficulty, setup.day)
             if setup.day:
                 replays.save_best_for_day(replay_data, setup.day)
-            if cfg.is_ranked() and run.points > 0:
+            if run.points > 0:
                 self._submit_async(cfg, inputs, setup.day)
 
         label = ""

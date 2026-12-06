@@ -4,7 +4,7 @@ python3 -m venv .venv 2>/dev/null
 source .venv/bin/activate
 
 # 1. Install dependencies (if needed)
-pip install -r requirements.txt nuitka==4.4.1
+pip install -r requirements-build.txt
 
 # 2. Cleanup old builds
 rm -rf dist

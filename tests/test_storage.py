@@ -31,16 +31,19 @@ class SettingsTests(unittest.TestCase):
         with open(os.path.join(self.dir, "settings.txt"), "w") as fh:
             fh.write("scrollPixelsPerFrame=8\njumpVelocity=8\nspeed_increase=0.03\nname=Pavle\nrememberName=True\n")
         s = settings.load(force=True)
-        self.assertEqual((s["base_speed"], s["jump_velocity"]), (sim.DEFAULT_SPEED, sim.DEFAULT_JUMP))
         self.assertEqual(s["name"], "Pavle")
         self.assertTrue(s["remember_name"])
         self.assertTrue(os.path.exists(os.path.join(self.dir, "settings.txt.migrated")))
 
-    def test_custom_legacy_physics_are_kept(self):
-        with open(os.path.join(self.dir, "settings.txt"), "w") as fh:
-            fh.write("scrollPixelsPerFrame=5\njumpVelocity=9\n")
+    def test_physics_are_not_settings(self):
+        for key in ("base_speed", "jump_velocity", "speed_increase", "vsync"):
+            self.assertNotIn(key, settings.SCHEMA)
+        with open(os.path.join(self.dir, "settings.json"), "w") as fh:
+            json.dump({"jump_velocity": 30, "game_mode": "Zen"}, fh)
         s = settings.load(force=True)
-        self.assertEqual((s["base_speed"], s["jump_velocity"]), (5, 9))
+        self.assertNotIn("jump_velocity", s)
+        self.assertEqual(s["game_mode"], "Classic")
+        self.assertEqual(settings.make_run_config(1).to_dict(), sim.RunConfig.standard(1).to_dict())
 
     def test_reset_only_touches_settings(self):
         records.add(10, "A")

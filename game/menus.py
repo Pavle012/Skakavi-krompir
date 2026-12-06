@@ -8,7 +8,7 @@ from typing import Optional
 
 import pygame
 
-from game import fx, pygame_ui
+from game import display, fx, pygame_ui
 from game.i18n import t
 from game.pygame_ui import BTN_BLUE, BTN_GOLD, BTN_GREEN, BTN_PURPLE, BTN_RED
 from shared import friends_client, multiplayer
@@ -84,7 +84,7 @@ def run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=Non
         if lines:
             y += 10
 
-        mouse = pygame.mouse.get_pos()
+        mouse = display.mouse_pos()
         rects = []
         for i, (label, color, hover_color, _action) in enumerate(button_defs):
             off_x, alpha = fx.staggered_slide(i, elapsed)
@@ -108,10 +108,10 @@ def run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=Non
             screen.blit(surf, (w - surf.get_width() - 10, h - 26))
 
         popin.apply(screen)
-        pygame.display.flip()
+        display.present()
         clock.tick(60)
 
-        for event in pygame.event.get():
+        for event in display.events():
             if event.type == pygame.QUIT:
                 return "exit"
             if event.type == pygame.KEYDOWN:
@@ -236,7 +236,7 @@ def show_chat_screen(app) -> None:
     try:
         while True:
             elapsed += clock.get_time()
-            mouse = pygame.mouse.get_pos()
+            mouse = display.mouse_pos()
             screen.blit(background, (0, 0))
             pygame_ui.dim_overlay(screen, 140)
             pygame_ui.draw_rounded_rect(screen, (30, 30, 45), box, radius=16, border=2, border_color=(120, 120, 255))
@@ -285,10 +285,10 @@ def show_chat_screen(app) -> None:
                                   1.0 if back_rect.collidepoint(mouse) else 0.0, 14)
 
             popin.apply(screen)
-            pygame.display.flip()
+            display.present()
             clock.tick(60)
 
-            for event in pygame.event.get():
+            for event in display.events():
                 if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
                     return
                 if event.type == pygame.KEYDOWN:

@@ -89,12 +89,13 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(run.dead_reason, "time")
         self.assertAlmostEqual(run.sim_time, sim.TIME_ATTACK_SECONDS, delta=0.05)
 
-    def test_zen_never_dies_on_its_own(self):
-        run = sim.Run(sim.RunConfig.standard(2, game_mode="Zen"), sim.DEFAULT_POWERUP_TYPES)
-        for _ in range(1500):
-            run.step(False)
-        self.assertFalse(run.dead)
-        self.assertLessEqual(run.y, sim.HEIGHT - sim.SPRITE_H)
+    def test_expired_effects_are_reported(self):
+        run = sim.Run(sim.RunConfig.standard(2), sim.DEFAULT_POWERUP_TYPES)
+        run.effects["invincibility"] = {"end": run.sim_time + 0.05, "value": 0.0, "duration": 0.05, "id": "x", "color": [0, 0, 0]}
+        gone = []
+        for _ in range(10):
+            gone += run.step(False).expired
+        self.assertEqual([g["type"] for g in gone], ["invincibility"])
 
     def test_difficulty_changes_the_gap(self):
         gaps = {d: sim.World(sim.RunConfig.standard(1, d), []).preset.gap for d in sim.DIFFICULTIES}
@@ -103,18 +104,19 @@ class RulesTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
-    def test_from_dict_clamps_and_defaults(self):
-        cfg = sim.RunConfig.from_dict({"difficulty": "Insane", "base_speed": 9999, "jump_velocity": "nan",
-                                       "game_mode": "??"}, seed=5)
-        self.assertEqual(cfg.difficulty, "Normal")
-        self.assertEqual(cfg.game_mode, "Classic")
-        self.assertEqual(cfg.base_speed, sim.SPEED_RANGE[1])
-        self.assertEqual(cfg.jump_velocity, sim.DEFAULT_JUMP)
+    def test_from_dict_validates_and_ignores_unknown_keys(self):
+        cfg = sim.RunConfig.from_dict({"difficulty": "Insane", "game_mode": "Zen", "jump_velocity": 99,
+                                       "base_speed": 20}, seed=5)
+        self.assertEqual((cfg.difficulty, cfg.game_mode, cfg.seed), ("Normal", "Classic", 5))
+        self.assertEqual(set(cfg.to_dict()), {"seed", "difficulty", "game_mode"})
 
-    def test_ranked_requires_default_physics(self):
-        self.assertTrue(sim.RunConfig.standard(1).is_ranked())
-        self.assertFalse(sim.RunConfig(seed=1, jump_velocity=20).is_ranked())
-        self.assertFalse(sim.RunConfig(seed=1, game_mode="Zen").is_ranked())
+    def test_physics_cannot_be_configured(self):
+        a = sim.simulate(sim.RunConfig.from_dict({"jump_velocity": 30, "base_speed": 1}, seed=3), list(range(0, 90, 25)))
+        b = sim.simulate(sim.RunConfig.standard(3), list(range(0, 90, 25)))
+        self.assertEqual((a.points, a.steps, a.reason), (b.points, b.steps, b.reason))
+
+    def test_only_two_game_modes(self):
+        self.assertEqual(sim.GAME_MODES, ("Classic", "Time Attack"))
 
     def test_daily_seed_is_stable_and_differs_per_day(self):
         self.assertEqual(sim.daily_seed("2026-12-05"), sim.daily_seed("2026-12-05"))

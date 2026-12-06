@@ -42,7 +42,7 @@ jobs:
       - name: Set up ccache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: ${{ runner.os }}-ccache-${{ hashFiles('requirements.txt') }}
+          key: ${{ runner.os }}-ccache-${{ hashFiles('requirements*.txt') }}
 
       - uses: actions/cache@v4
         with:
@@ -51,9 +51,9 @@ jobs:
             ~/.cache/Nuitka
             C:\Users\runneradmin\AppData\Local\pip\Cache
             C:\Users\runneradmin\AppData\Local\Nuitka\Cache
-          key: ${{ runner.os }}-nuitka-${{ hashFiles('requirements.txt') }}
+          key: ${{ runner.os }}-nuitka-${{ hashFiles('requirements*.txt') }}
 
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements-build.txt
 
       - name: Build with Nuitka on Windows
         if: runner.os == 'Windows'

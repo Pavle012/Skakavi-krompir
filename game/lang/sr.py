@@ -9,9 +9,9 @@ STRINGS = {
     "menu.achievements": "Dostignuća", "menu.settings": "Podešavanja", "menu.scores": "Rezultati",
     "menu.replays": "Snimci", "menu.quit": "Izlaz",
 
-    "mode.Classic": "Klasični", "mode.Time Attack": "Na vreme", "mode.Zen": "Zen",
+    "mode.Classic": "Klasični", "mode.Time Attack": "Na vreme",
     "difficulty.Easy": "Lako", "difficulty.Normal": "Srednje", "difficulty.Hard": "Teško",
-    "effect.invincibility": "Štit", "effect.speed": "Brzina",
+    "effect.shield_name": "Štit", "effect.boost": "Ubrzanje", "effect.slow": "Usporenje",
     "effect.shield": "ŠTIT!", "effect.speed_up": "BRŽE!", "effect.slow_mo": "USPORENO!",
 
     "hud.points": "Poeni: {points}", "hud.time": "Vreme: {seconds}s",
@@ -19,7 +19,7 @@ STRINGS = {
     "hud.hint_jump": "Pritisni {key} ili klikni za skok",
     "ghost.label": "DUH",
 
-    "pause.title": "PAUZA", "pause.resume": "Nastavi", "pause.end_run": "Završi igru",
+    "pause.title": "PAUZA", "pause.resume": "Nastavi",
     "pause.update": "Ažuriraj", "pause.main_menu": "Glavni meni",
     "lose.title": "IZGUBIO SI!", "lose.score": "Konačan rezultat: {points}", "lose.restart": "Ponovo",
     "lose.leaderboard": "Rang lista", "lose.save_replay": "Sačuvaj snimak", "lose.saved": "Snimak sačuvan!",
@@ -53,15 +53,14 @@ STRINGS = {
     "ach.collector.title": "Kolekcionar bonusa", "ach.collector.desc": "Pokupi 50 bonusa",
     "ach.survivor.title": "Preživeli", "ach.survivor.desc": "Pokupi 5 bonusa u jednoj igri",
     "ach.persistent.title": "Uporan", "ach.persistent.desc": "Odigraj 100 partija",
-    "ach.zen_master.title": "Zen majstor", "ach.zen_master.desc": "Osvoji 100 poena u Zen modu",
 
     "settings.title": "Podešavanja",
-    "settings.sec_gameplay": "Igra", "settings.sec_custom": "Prilagođena fizika (bez ranga ako se menja)",
+    "settings.sec_gameplay": "Igra",
     "settings.sec_display": "Prikaz i performanse", "settings.sec_controls": "Komande",
     "settings.sec_audio": "Zvuk i online", "settings.sec_assets": "Prilagođeni fajlovi", "settings.sec_danger": "Opasna zona",
-    "settings.difficulty": "Težina", "settings.game_mode": "Mod igre", "settings.speed": "Brzina",
-    "settings.jump": "Visina skoka", "settings.speed_increase": "Ubrzavanje",
-    "settings.max_fps": "Maks. FPS", "settings.vsync": "VSync (restart)", "settings.fullscreen": "Pun ekran",
+    "settings.difficulty": "Težina", "settings.game_mode": "Mod igre",
+
+    "settings.max_fps": "Maks. FPS", "settings.fullscreen": "Pun ekran",
     "settings.auto_pause": "Pauza kad prozor izgubi fokus", "settings.language": "Jezik",
     "settings.key_jump": "Taster za skok", "settings.key_pause": "Taster za pauzu", "settings.press_key": "Pritisni taster...",
     "settings.volume": "Jačina zvuka", "settings.muted": "Utišano", "settings.discord": "Discord status (restart)",

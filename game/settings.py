@@ -24,11 +24,7 @@ SCHEMA: dict[str, tuple] = {
     "language": (str, "en", None, None, LANGUAGES),
     "difficulty": (str, "Normal", None, None, tuple(sim.DIFFICULTIES)),
     "game_mode": (str, "Classic", None, None, sim.GAME_MODES),
-    "base_speed": (int, sim.DEFAULT_SPEED, *sim.SPEED_RANGE, None),
-    "jump_velocity": (int, sim.DEFAULT_JUMP, *sim.JUMP_RANGE, None),
-    "speed_increase": (float, sim.DEFAULT_SPEED_INCREASE, *sim.INCREASE_RANGE, None),
     "max_fps": (int, 60, 10, 240, None),
-    "vsync": (bool, True, None, None, None),
     "fullscreen": (bool, False, None, None, None),
     "auto_pause": (bool, True, None, None, None),
     "volume": (float, 0.5, 0.0, 1.0, None),
@@ -40,16 +36,10 @@ SCHEMA: dict[str, tuple] = {
 
 DEFAULTS: dict[str, Any] = {k: v[1] for k, v in SCHEMA.items()}
 
-# Values the old installer wrote that nobody actually chose; migrate to the new defaults.
-_LEGACY_INSTALLER_DEFAULTS = {"scrollPixelsPerFrame": "8", "jumpVelocity": "8"}
-
 _LEGACY_KEYS = {
-    "scrollPixelsPerFrame": "base_speed",
-    "jumpVelocity": "jump_velocity",
     "maxFps": "max_fps",
     "rememberName": "remember_name",
     "name": "name",
-    "speed_increase": "speed_increase",
     "difficulty": "difficulty",
     "game_mode": "game_mode",
     "volume": "volume",
@@ -122,10 +112,6 @@ def _read_legacy() -> dict[str, Any]:
     except OSError:
         return {}
 
-    if all(raw.get(k) == v for k, v in _LEGACY_INSTALLER_DEFAULTS.items()):
-        raw.pop("scrollPixelsPerFrame", None)
-        raw.pop("jumpVelocity", None)
-        raw.pop("speed_increase", None)
     migrated = {_LEGACY_KEYS[k]: v for k, v in raw.items() if k in _LEGACY_KEYS}
     try:
         os.replace(path, path + ".migrated")
@@ -193,13 +179,6 @@ def from_ui(strings: dict[str, str]) -> dict[str, Any]:
 
 
 def make_run_config(seed: int) -> sim.RunConfig:
-    """Run configuration from the current settings."""
+    """Run configuration from the current settings (only mode and difficulty are configurable)."""
     s = load()
-    return sim.RunConfig(
-        seed=seed,
-        difficulty=s["difficulty"],
-        game_mode=s["game_mode"],
-        base_speed=s["base_speed"],
-        jump_velocity=s["jump_velocity"],
-        speed_increase=s["speed_increase"],
-    )
+    return sim.RunConfig(seed=seed, difficulty=s["difficulty"], game_mode=s["game_mode"])

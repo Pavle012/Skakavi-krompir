@@ -41,23 +41,26 @@ Options: `--data-dir PATH` keeps settings, scores and replays in a custom folder
 - **Record celebration**: beating your personal best or the world record plays a celebration animation instead of
   the usual physics tumble.
 - **Animated menus**, 3-2-1 countdown after pausing, auto-pause when the window loses focus.
+- **Powerup effects**: animated pickups with per-type icons, a glass shield bubble, speed lines and afterimages,
+  a slow-motion clock ring, and an effect HUD with draining timers.
 - **Controls**: rebindable keys, gamepad (any button jumps) and touch (taps act as clicks).
 - **Languages**: English and Serbian (Latin).
 - **Difficulty presets** now change the real gap size, spacing, gravity and speed ramp; pipe gaps vary more,
   with occasional big swings.
 - **Accounts**: optional online accounts (hashed passwords, session tokens) are needed for friends and chat.
   Guests can still play, post verified scores and host or join lobbies.
-- Removed: modding API, the Kivy/Android port (see git tag `kivy-archive`), Flatpak packaging.
+- Removed: modding API, Zen mode, custom physics settings, the Kivy/Android port (see git tag `kivy-archive`), Flatpak packaging.
 
-### Ranked vs. custom physics
+### Fair play
 
-Scores are ranked only for **Classic** and **Time Attack** with the default speed/jump/ramp settings. Changing
-those in *Settings > Custom physics* is fine for fun, but those runs stay local.
+Physics (speed, jump, gravity ramp) are fixed in code and cannot be changed in the settings or the settings file,
+so every score is comparable. Only the **difficulty** and the **mode** (Classic / Time Attack) are choices, and each
+combination has its own leaderboard. The server re-simulates every submitted run and ignores any physics a client
+claims.
 
 ### Behaviour changes worth knowing
 
 - Score bonuses from powerups now actually count (previously the next frame overwrote them).
-- Zen mode is now scorable: use *Finish run* from the pause menu.
 - *Reset Settings* only resets settings; scores, replays and your account are kept.
 - Old replays (v2 and earlier) used a different physics model and can't be played back.
 - Multiplayer lobbies always use the standard configuration so everyone sees the same world.
@@ -78,17 +81,28 @@ uvicorn server:app --host 0.0.0.0 --port 8000
 ```
 
 Set `SKAKAVI_DB` to change the SQLite path (default `scores.db`). Existing plaintext passwords are hashed
-automatically on startup; old unverified leaderboard rows are kept but hidden. The client's server URL lives in
+automatically on startup; old unverified leaderboard rows are kept but hidden.
+
+**The server must run from a full checkout** (it imports `game/sim.py`), not from a copied `server.py`.
+`deploy/skakavi-records.service` is a ready-made systemd unit; setup:
+
+```bash
+cd ~/Skakavi-krompir && git pull
+python3 -m venv .venv && .venv/bin/pip install -r requirements-server.txt
+cp ~/mcservers/records-server/scores.db ~/mcservers/records-server/scores.db.bak   # one-off backup
+sudo cp deploy/skakavi-records.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl enable --now skakavi-records && journalctl -u skakavi-records -f
+``` The client's server URL lives in
 `shared/friends_client.py` (`DIRECTORY_URL`).
 
 ## Development
 
 ```bash
-pip install -r requirements-dev.txt
+pip install -r requirements-dev.txt        # tests, lint, types, server + build tools
 ruff check .                                         # lint
 mypy                                                 # type-check the pure modules
 SDL_VIDEODRIVER=dummy python -m unittest discover -s tests -p 'test_*.py'
-./build.sh                                           # Nuitka binary into dist/
+./build.sh                                           # Nuitka binary (uses requirements-build.txt)
 ```
 
 Layout: `game/` (client: `sim.py` is the pure simulation shared with the server), `shared/` (networking,

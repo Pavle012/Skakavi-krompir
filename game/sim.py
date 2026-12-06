@@ -44,17 +44,12 @@ MAX_STEPS = 60 * 60 * 30  # 30 minutes of play; hard cap for verification
 HIT_A = 33.0
 HIT_B = 24.0
 
-GAME_MODES = ("Classic", "Time Attack", "Zen")
-RANKED_MODES = ("Classic", "Time Attack")
+GAME_MODES = ("Classic", "Time Attack")
 
-# Defaults for the physics knobs.  Ranked runs must use exactly these values.
-DEFAULT_SPEED = 2
-DEFAULT_JUMP = 12
-DEFAULT_SPEED_INCREASE = 3.0
-
-SPEED_RANGE = (1, 20)
-JUMP_RANGE = (1, 30)
-INCREASE_RANGE = (0.0, 20.0)
+# Physics are fixed for everyone (nothing here is configurable, so scores are comparable).
+BASE_SPEED = 2.0          # px per step before the difficulty offset
+JUMP_VELOCITY = 12.0
+SPEED_INCREASE = 3.0      # speed ramp strength (per 10 points)
 
 DEFAULT_POWERUP_TYPES: list[dict[str, Any]] = [
     {"id": "score_bonus_small", "name": "Small Score Bonus", "color": [255, 215, 0],
@@ -117,66 +112,28 @@ class RunConfig:
     seed: int
     difficulty: str = "Normal"
     game_mode: str = "Classic"
-    base_speed: float = DEFAULT_SPEED
-    jump_velocity: float = DEFAULT_JUMP
-    speed_increase: float = DEFAULT_SPEED_INCREASE
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "seed": self.seed,
-            "difficulty": self.difficulty,
-            "game_mode": self.game_mode,
-            "base_speed": self.base_speed,
-            "jump_velocity": self.jump_velocity,
-            "speed_increase": self.speed_increase,
-        }
+        return {"seed": self.seed, "difficulty": self.difficulty, "game_mode": self.game_mode}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], seed: Optional[int] = None) -> "RunConfig":
-        """Build a validated config; unknown/invalid values fall back to defaults."""
+        """Build a validated config; unknown keys are ignored, bad values fall back to defaults."""
         difficulty = data.get("difficulty", "Normal")
         if difficulty not in DIFFICULTIES:
             difficulty = "Normal"
         mode = data.get("game_mode", "Classic")
         if mode not in GAME_MODES:
             mode = "Classic"
-
-        def num(key: str, default: float, lo: float, hi: float) -> float:
-            try:
-                value = float(data.get(key, default))
-            except (TypeError, ValueError):
-                return default
-            if not math.isfinite(value):
-                return default
-            return _clamp(value, lo, hi)
-
-        return cls(
-            seed=int(data.get("seed", 0) if seed is None else seed),
-            difficulty=difficulty,
-            game_mode=mode,
-            base_speed=num("base_speed", DEFAULT_SPEED, *SPEED_RANGE),
-            jump_velocity=num("jump_velocity", DEFAULT_JUMP, *JUMP_RANGE),
-            speed_increase=num("speed_increase", DEFAULT_SPEED_INCREASE, *INCREASE_RANGE),
-        )
+        return cls(seed=int(data.get("seed", 0) if seed is None else seed), difficulty=difficulty, game_mode=mode)
 
     @classmethod
     def standard(cls, seed: int, difficulty: str = "Normal", game_mode: str = "Classic") -> "RunConfig":
-        """A config with default physics (eligible for the public leaderboard)."""
         return cls(seed=seed, difficulty=difficulty, game_mode=game_mode)
 
     @property
     def preset(self) -> Preset:
         return DIFFICULTIES[self.difficulty]
-
-    def has_default_physics(self) -> bool:
-        return (
-            self.base_speed == DEFAULT_SPEED
-            and self.jump_velocity == DEFAULT_JUMP
-            and self.speed_increase == DEFAULT_SPEED_INCREASE
-        )
-
-    def is_ranked(self) -> bool:
-        return self.game_mode in RANKED_MODES and self.has_default_physics()
 
 
 def daily_seed(day: date | str) -> int:
@@ -340,8 +297,7 @@ class World:
         self._prev_center = center
         self.pipes.append(Pipe(x=x, gap_center=center, gap=float(preset.gap)))
 
-        chance = 0.5 if self.cfg.game_mode == "Zen" else 0.3
-        if self.rng.random() < chance:
+        if self.rng.random() < 0.3:
             ptype = self._pick_powerup()
             if ptype is not None:
                 self.pickups.append(
@@ -359,6 +315,7 @@ class StepEvents:
     jumped: bool = False
     scored: bool = False
     pickups: list[dict[str, Any]] = field(default_factory=list)
+    expired: list[dict[str, Any]] = field(default_factory=list)  # effects that just ran out
     died: Optional[str] = None  # "pipe" | "bounds" | "time" | "quit"
 
 
@@ -373,9 +330,9 @@ class Run:
         self.y = float(HEIGHT // 2)
         self.vy = 0.0
         self.scroll = START_SCROLL
-        self.speed = float(cfg.base_speed + self.preset.speed_delta)
+        self.speed = BASE_SPEED + self.preset.speed_delta
         self.speed_cap = max(self.speed, self.speed * 2.5)
-        self.speed_step = cfg.speed_increase * 0.1 * self.preset.ramp
+        self.speed_step = SPEED_INCREASE * 0.1 * self.preset.ramp
         self.ramp_level = 0
 
         self.pipes_passed = 0
@@ -383,7 +340,7 @@ class Run:
         self.steps = 0
         self.sim_time = 0.0
         self.time_left = TIME_ATTACK_SECONDS
-        self.effects: dict[str, dict[str, float]] = {}
+        self.effects: dict[str, dict[str, Any]] = {}
         self.pickups_collected = 0
 
         self.dead = False
@@ -422,21 +379,13 @@ class Run:
 
         self.prev_y = self.y
         self.prev_scroll = self.scroll
-        zen = self.cfg.game_mode == "Zen"
 
         if jump:
-            self.vy = -float(self.cfg.jump_velocity)
+            self.vy = -JUMP_VELOCITY
             ev.jumped = True
 
         self.vy += self.preset.gravity * k
         self.y += self.vy * k
-
-        if zen:  # Zen: the potato bounces softly inside the playfield
-            floor = HEIGHT - SPRITE_H
-            if self.y > floor:
-                self.y, self.vy = float(floor), 0.0
-            elif self.y < 0:
-                self.y, self.vy = 0.0, 0.0
 
         multiplier = self.effect_value("speed", 1.0) if self.effect_active("speed") else 1.0
         self.scroll -= self.speed * multiplier * k
@@ -452,18 +401,17 @@ class Run:
         self._update_ramp()
 
         self._collect_pickups(ev)
-        self._expire_effects()
+        ev.expired = self._expire_effects()
 
-        if not zen:
-            if self.cfg.game_mode == "Time Attack":
-                self.time_left -= k * STEP
-            ev.died = self._check_death()
-            if ev.died:
-                self.dead, self.dead_reason = True, ev.died
+        if self.cfg.game_mode == "Time Attack":
+            self.time_left -= k * STEP
+        ev.died = self._check_death()
+        if ev.died:
+            self.dead, self.dead_reason = True, ev.died
         return ev
 
     def force_end(self, reason: str = "quit") -> None:
-        """End the run manually (used by Zen mode's 'finish run')."""
+        """End the run from outside the simulation (e.g. a replay reached its last step)."""
         if not self.dead:
             self.dead, self.dead_reason = True, reason
 
@@ -505,15 +453,20 @@ class Run:
         if effect_type == "score":
             self.bonus_points += int(value)
         if duration > 0:
-            self.effects[str(effect_type)] = {"end": self.sim_time + duration, "value": float(value)}
+            self.effects[str(effect_type)] = {
+                "end": self.sim_time + duration, "value": float(value), "duration": duration,
+                "id": t.get("id", str(effect_type)), "color": t.get("color", [255, 255, 255]),
+            }
         return {
-            "type": effect_type, "value": value, "duration": duration,
-            "x": p.x + self.scroll, "y": p.y,
+            "type": effect_type, "value": value, "duration": duration, "id": t.get("id", str(effect_type)),
+            "color": t.get("color", [255, 255, 255]), "x": p.x + self.scroll, "y": p.y,
         }
 
-    def _expire_effects(self) -> None:
+    def _expire_effects(self) -> list[dict[str, Any]]:
+        gone = []
         for name in [n for n, e in self.effects.items() if self.sim_time > e["end"]]:
-            del self.effects[name]
+            gone.append({"type": name, **self.effects.pop(name)})
+        return gone
 
     def _check_death(self) -> Optional[str]:
         if self.y > HEIGHT or self.y < 0:

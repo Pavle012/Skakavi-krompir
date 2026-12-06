@@ -4,7 +4,7 @@ import sys
 
 import pygame
 
-from game import fx, pygame_ui, settings
+from game import display, fx, pygame_ui, settings
 from game.i18n import t
 from shared import friends_client
 
@@ -29,9 +29,7 @@ def getname() -> str:
     """Blocking name screen; returns the chosen name (and may sign in)."""
     if not pygame.get_init():
         pygame.init()
-    screen = pygame.display.get_surface()
-    if screen is None:
-        screen = pygame.display.set_mode((800, 600), pygame.SCALED | pygame.RESIZABLE)
+    screen = display.canvas()
 
     text = ""
     password = ""
@@ -123,7 +121,7 @@ def getname() -> str:
         bw = (box.w - 56) // 2
         save_rect = pygame.Rect(box.x + 24, box.bottom - 92, bw, 38)
         exit_rect = pygame.Rect(save_rect.right + 8, box.bottom - 92, bw, 38)
-        mouse = pygame.mouse.get_pos()
+        mouse = display.mouse_pos()
         pygame_ui.draw_button(screen, save_rect, t("name.save"), (36, 140, 70), (46, 180, 100),
                               1.0 if save_rect.collidepoint(mouse) else 0.0, 22)
         pygame_ui.draw_button(screen, exit_rect, t("name.exit"), (160, 40, 40), (200, 60, 50),
@@ -132,10 +130,10 @@ def getname() -> str:
                               (box.centerx, box.bottom - 30))
 
         popin.apply(screen)
-        pygame.display.flip()
+        display.present()
         clock.tick(60)
 
-        for event in pygame.event.get():
+        for event in display.events():
             if event.type == pygame.QUIT:
                 _quit()
             if event.type == pygame.KEYDOWN:

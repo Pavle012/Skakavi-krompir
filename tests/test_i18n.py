@@ -10,7 +10,7 @@ from tests.helpers import ROOT
 DYNAMIC_KEYS = (
     [f"mode.{m}" for m in sim.GAME_MODES]
     + [f"difficulty.{d}" for d in sim.DIFFICULTIES]
-    + ["effect.invincibility", "effect.speed"]
+    + ["effect.shield_name", "effect.boost", "effect.slow"]
     + [f"name.err_{n}" for n in ("password", "rate", "exists", "invalid", "server")]
     + ["friends.accepted", "friends.rejected", "friends.action_failed"]
     + [f"settings.upload_{n}" for n in ("jump", "death", "score", "powerup", "music")]
@@ -30,7 +30,7 @@ class TranslationTests(unittest.TestCase):
                         with open(os.path.join(dirpath, name), encoding="utf-8") as fh:
                             text = fh.read()
                         used |= set(re.findall(r"\bt\(\s*\"([a-z_0-9.]+)\"", text))
-        for achievement in ("first_steps", "master", "legend", "collector", "survivor", "persistent", "zen_master"):
+        for achievement in ("first_steps", "master", "legend", "collector", "survivor", "persistent"):
             used |= {f"ach.{achievement}.title", f"ach.{achievement}.desc"}
         missing = sorted(k for k in used if k not in en.STRINGS and not k.endswith("."))
         self.assertEqual(missing, [])

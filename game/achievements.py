@@ -15,12 +15,11 @@ DEFINITIONS = {
     "collector": ("total_powerups", 50),
     "survivor": ("powerups_in_run", 5),
     "persistent": ("total_games", 100),
-    "zen_master": ("zen_high_score", 100),
 }
 
 DEFAULT_STATS = {
     "high_score": 0, "total_powerups": 0, "total_games": 0,
-    "zen_high_score": 0, "total_time_played": 0, "powerups_in_run": 0,
+    "total_time_played": 0, "powerups_in_run": 0,
 }
 
 
