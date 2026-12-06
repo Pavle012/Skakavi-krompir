@@ -293,8 +293,6 @@ def submit_run(body: RunSubmission, request: Request, user: Optional[str] = Depe
         raise HTTPException(status_code=401, detail="Sign in to submit scores under a registered name")
 
     cfg = sim.RunConfig.from_dict(body.config, seed=body.seed)
-    if not cfg.is_ranked():
-        raise HTTPException(status_code=422, detail="Only default-physics Classic/Time Attack runs are ranked")
 
     day = None
     if body.day:
@@ -340,7 +338,7 @@ def submit_run(body: RunSubmission, request: Request, user: Optional[str] = Depe
 @app.get("/leaderboard")
 def leaderboard(mode: str = "Classic", difficulty: str = "Normal", day: Optional[str] = None,
                 limit: int = Query(default=15, ge=1, le=100)):
-    if mode not in sim.RANKED_MODES or difficulty not in sim.DIFFICULTIES:
+    if mode not in sim.GAME_MODES or difficulty not in sim.DIFFICULTIES:
         raise HTTPException(status_code=400, detail="Unknown category")
     where, params = _board_where(mode, difficulty, day)
     with db() as conn:

@@ -101,13 +101,14 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertLess(r.json()["score"], run.points)
 
-    def test_unranked_configs_and_unfinished_runs_are_rejected(self):
-        body, _ = self.submission("g")
-        body["config"]["jump_velocity"] = 25
-        self.assertEqual(self.client.post("/scores/submit", json=body).status_code, 422)
-        body, _ = self.submission("g")
-        body["config"]["game_mode"] = "Zen"
-        self.assertEqual(self.client.post("/scores/submit", json=body).status_code, 422)
+    def test_claimed_physics_and_modes_cannot_be_used_to_cheat(self):
+        body, run = self.submission("g", points=6)
+        honest = self.client.post("/scores/submit", json=body).json()["score"]
+        body["config"].update(jump_velocity=30, base_speed=1, speed_increase=0)  # ignored by the server
+        self.assertEqual(self.client.post("/scores/submit", json=body).json()["score"], honest)
+        body["config"]["game_mode"] = "Zen"  # unknown mode falls back to Classic
+        self.assertEqual(self.client.post("/scores/submit", json=body).json()["score"], honest)
+        self.assertEqual(self.client.get("/leaderboard", params={"mode": "Zen"}).status_code, 400)
 
     def test_registered_names_require_their_token(self):
         headers = self.register("realuser")
@@ -139,6 +140,35 @@ class ServerTests(unittest.TestCase):
 
     def test_legacy_submit_endpoint_is_gone(self):
         self.assertEqual(self.client.post("/submit", json={"player": "x", "score": 999, "secret": "GhrMYxwtogB8"}).status_code, 410)
+
+    def test_database_from_the_previous_version_keeps_working(self):
+        """The Pi's existing scores.db (plaintext passwords, no verified columns) must upgrade in place."""
+        old = os.path.join(tempfile.mkdtemp(prefix="skakavi-old-"), "old.db")
+        with sqlite3.connect(old) as conn:
+            conn.executescript("""
+                CREATE TABLE scores (id INTEGER PRIMARY KEY AUTOINCREMENT, player TEXT, score INTEGER);
+                CREATE TABLE accounts (username TEXT PRIMARY KEY, password TEXT, created_at INTEGER);
+                CREATE TABLE friendships (id INTEGER PRIMARY KEY AUTOINCREMENT, user_a TEXT, user_b TEXT,
+                    created_at INTEGER, UNIQUE(user_a, user_b));
+                CREATE TABLE chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, recipient TEXT,
+                    message TEXT, created_at INTEGER);
+                INSERT INTO accounts VALUES ('pavle', 'plainpass', 1), ('friend', 'pw2', 2);
+                INSERT INTO scores (player, score) VALUES ('pavle', 999);
+                INSERT INTO friendships (user_a, user_b, created_at) VALUES ('pavle','friend',3), ('friend','pavle',3);
+                INSERT INTO chat_messages (sender, recipient, message, created_at) VALUES ('friend','pavle','hello',4);
+            """)
+        self.server.DB = old
+        self.server.init_db()
+        r = self.client.post("/auth/login", json={"username": "pavle", "password": "plainpass"})
+        self.assertEqual(r.status_code, 200)
+        headers = {"Authorization": f"Bearer {r.json()['token']}"}
+        self.assertEqual(self.client.get("/friends", headers=headers).json(), [{"friend": "friend"}])
+        self.assertEqual([m["message"] for m in self.client.get("/chat", headers=headers).json()], ["hello"])
+        # unverified legacy scores are kept in the file but never shown on the verified boards
+        self.assertEqual(self.client.get("/leaderboard").json(), [])
+        with sqlite3.connect(old) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM scores").fetchone()[0], 1)
+            self.assertTrue(conn.execute("SELECT password FROM accounts WHERE username='pavle'").fetchone()[0].startswith("scrypt$"))
 
     # --- multiplayer ---
     def test_multiplayer_validates_state_and_protects_admin(self):

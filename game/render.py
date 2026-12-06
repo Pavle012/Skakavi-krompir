@@ -7,29 +7,41 @@ from typing import Optional
 
 import pygame
 
-from game import fonts, sim
+from game import fonts, fx, powerfx, sim
 from game.i18n import t
 
 SKY = (66, 183, 237)
+_EFFECT_LABELS = {"shield": "effect.shield_name", "boost": "effect.boost", "slow": "effect.slow"}
 WHITE = (255, 255, 255)
 
 
 class FloatingText:
-    """Short text that drifts up and fades (pickup feedback)."""
+    """Short text that pops in, drifts up and fades (pickup feedback)."""
 
-    def __init__(self, text: str, x: float, y: float, color=WHITE, life: float = 1.0):
+    def __init__(self, text: str, x: float, y: float, color=WHITE, life: float = 1.1):
         self.text, self.x, self.y, self.color = text, x, y, color
         self.life = self.max_life = life
 
     def update(self, dt: float) -> bool:
-        self.y -= 60 * dt
+        self.y -= 55 * dt
         self.life -= dt
         return self.life > 0
 
     def draw(self, screen: pygame.Surface) -> None:
-        surf = fonts.font(24).render(self.text, True, self.color)
-        surf.set_alpha(int(255 * max(0.0, min(1.0, self.life / self.max_life * 1.5))))
-        screen.blit(surf, (self.x, self.y))
+        age = self.max_life - self.life
+        pop = 0.55 + 0.45 * fx.ease_out_back(age / 0.2) if age < 0.2 else 1.0
+        font = fonts.font(30)
+        text = font.render(self.text, True, self.color)
+        shadow = font.render(self.text, True, (15, 15, 35))
+        size = (max(1, int(text.get_width() * pop)), max(1, int(text.get_height() * pop)))
+        text, shadow = pygame.transform.smoothscale(text, size), pygame.transform.smoothscale(shadow, size)
+        alpha = int(255 * max(0.0, min(1.0, self.life / self.max_life * 2.0)))
+        text.set_alpha(alpha)
+        shadow.set_alpha(alpha)
+        rect = text.get_rect(center=(self.x, self.y))
+        for dx, dy in ((2, 2), (-1, 2), (2, -1)):
+            screen.blit(shadow, rect.move(dx, dy))
+        screen.blit(text, rect)
 
 
 class SpriteCache:
@@ -76,6 +88,8 @@ class View:
     replay_info: Optional[dict] = None   # paused, speed, frame, total, markers
     hint: str = ""
     record_banner: str = ""
+    powerfx: Optional[powerfx.PowerupFX] = None
+    time: float = 0.0
 
 
 def draw_world(screen: pygame.Surface, v: View) -> None:
@@ -90,9 +104,10 @@ def draw_world(screen: pygame.Surface, v: View) -> None:
         pygame.draw.rect(screen, v.pipe_color, (x, int(pipe.bottom_top), sim.PIPE_W, sim.HEIGHT - int(pipe.bottom_top)))
 
     for p in run.visible_pickups():
-        rect = pygame.Rect(int(p.x + scroll), int(p.y), sim.PICKUP_SIZE, sim.PICKUP_SIZE)
-        pygame.draw.rect(screen, p.color, rect, border_radius=15)
-        pygame.draw.circle(screen, WHITE, rect.center, 5)
+        powerfx.draw_pickup(screen, p.x + scroll, p.y, p.type_data, v.time)
+
+    if v.powerfx is not None:
+        v.powerfx.draw_back(screen, run)
 
     if v.particles is not None:
         v.particles.draw(screen)
@@ -112,13 +127,15 @@ def draw_world(screen: pygame.Surface, v: View) -> None:
         label = fonts.font(18).render(rp.name, True, WHITE)
         screen.blit(label, label.get_rect(center=(rp.x + 39, rp.y - 10)))
 
+    center = (sim.PLAYER_X + sim.SPRITE_W / 2, y + sim.SPRITE_H / 2)
     if not v.hide_potato:
+        if v.powerfx is not None:
+            v.powerfx.draw_trail(screen, v.sprites, run)
         img = v.sprites.get(run.angle)
-        center = (sim.PLAYER_X + sim.SPRITE_W / 2, y + sim.SPRITE_H / 2)
         screen.blit(img, img.get_rect(center=center))
-        if run.effect_active("invincibility"):
-            pulse = (pygame.time.get_ticks() // 100) % 5
-            pygame.draw.circle(screen, (0, 255, 255), (int(center[0]), int(center[1])), 30 + pulse, 3)
+    if v.powerfx is not None:
+        v.powerfx.draw_front(screen, run, center)
+        v.powerfx.draw_tint(screen)
 
     for ft in v.texts:
         ft.draw(screen)
@@ -136,12 +153,7 @@ def _draw_hud(screen: pygame.Surface, v: View) -> None:
         timer = fonts.font(36).render(t("hud.time", seconds=int(run.time_left)), True, color)
         screen.blit(timer, (sim.WIDTH // 2 - timer.get_width() // 2, 10))
 
-    y = 36
-    for name, eff in run.effects.items():
-        remaining = max(0.0, eff["end"] - run.sim_time)
-        label = fonts.font(16).render(f"{t('effect.' + name)} {remaining:.0f}s", True, WHITE)
-        screen.blit(label, (10, y))
-        y += 20
+    powerfx.draw_effect_hud(screen, run, v.time, lambda kind: t(_EFFECT_LABELS.get(kind, "effect.shield_name")))
 
     if v.record_banner:
         banner = fonts.font(20).render(v.record_banner, True, (255, 230, 120))

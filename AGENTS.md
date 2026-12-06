@@ -27,7 +27,7 @@
 
 ## Commands
 
-- Install everything for development: `pip install -r requirements-dev.txt`
+- Install everything for development: `pip install -r requirements-dev.txt` (release builds need only `requirements-build.txt`)
 - Tests: `SDL_VIDEODRIVER=dummy python -m unittest discover -s tests -p 'test_*.py' -q`
 - Lint / types: `ruff check .` and `mypy`
 - Run the game from source: `python3 main.py`

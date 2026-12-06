@@ -1,15 +1,15 @@
 """Blocking pygame dialogs (text input, scrollable lists, settings).
 
-All dialogs draw on the current display surface, which is a fixed 800x600
-logical canvas (the window uses ``pygame.SCALED``), so no resize handling is
-needed and mouse coordinates are already logical.
+All dialogs draw on the fixed 800x600 logical canvas from :mod:`game.display`
+(which scales it to the window), so no resize handling is needed and mouse
+coordinates from ``display.events()`` / ``display.mouse_pos()`` are logical.
 """
 
 from __future__ import annotations
 
 import pygame
 
-from game import fonts, fx
+from game import display, fonts, fx
 from game.i18n import t
 
 font = fonts.font
@@ -26,7 +26,7 @@ BTN_GOLD = ((255, 195, 0), (220, 170, 0))
 # Helpers
 # ---------------------------------------------------------------------------
 def get_screen() -> pygame.Surface:
-    return pygame.display.get_surface()
+    return display.canvas()
 
 
 def draw_rounded_rect(surface, color, rect, radius=12, border=0, border_color=None):
@@ -135,10 +135,10 @@ def draw_text_input(title, prompt, default="", password=False, max_len=64, hint=
         blit_center(screen, hint_surf, (box_rect.centerx, box_rect.bottom - 22))
 
         popin.apply(screen)
-        pygame.display.flip()
+        display.present()
         clock.tick(60)
 
-        for event in pygame.event.get():
+        for event in display.events():
             if event.type == pygame.QUIT:
                 return None
             if event.type == pygame.KEYDOWN:
@@ -209,7 +209,7 @@ def draw_scrollable_list(title, rows, columns, action_buttons_per_row=None, clos
 
     while True:
         dt = clock.get_time() / 1000
-        mouse = pygame.mouse.get_pos()
+        mouse = display.mouse_pos()
         screen.blit(background, (0, 0))
         dim_overlay(screen)
         draw_rounded_rect(screen, (28, 28, 42), box_rect, radius=16, border=2, border_color=(100, 100, 160))
@@ -266,10 +266,10 @@ def draw_scrollable_list(title, rows, columns, action_buttons_per_row=None, clos
         draw_button(screen, close_rect, close_label, (110, 40, 40), (150, 60, 50), h, 16)
 
         popin.apply(screen)
-        pygame.display.flip()
+        display.present()
         clock.tick(60)
 
-        for event in pygame.event.get():
+        for event in display.events():
             if event.type == pygame.QUIT:
                 return None
             if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
@@ -369,7 +369,7 @@ def draw_settings_screen(settings_defs, current_values):
         return str(val)
 
     while True:
-        mouse = pygame.mouse.get_pos()
+        mouse = display.mouse_pos()
         screen.blit(background, (0, 0))
         dim_overlay(screen)
         draw_rounded_rect(screen, (28, 28, 42), box_rect, radius=16, border=2, border_color=(100, 100, 160))
@@ -453,10 +453,10 @@ def draw_settings_screen(settings_defs, current_values):
                     1.0 if close_rect.collidepoint(mouse) else 0.0, 16)
 
         popin.apply(screen)
-        pygame.display.flip()
+        display.present()
         clock.tick(60)
 
-        for event in pygame.event.get():
+        for event in display.events():
             if event.type == pygame.QUIT:
                 return current_values
             if event.type == pygame.KEYDOWN:

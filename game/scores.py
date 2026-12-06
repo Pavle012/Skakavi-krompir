@@ -77,7 +77,7 @@ def start() -> None:
 
 def start_public(mode: str = "Classic", difficulty: str = "Normal", day: Optional[str] = None) -> None:
     """Public leaderboard overlay with a button to cycle through the categories."""
-    categories = [(m, d, None) for m in sim.RANKED_MODES for d in sim.DIFFICULTIES]
+    categories = [(m, d, None) for m in sim.GAME_MODES for d in sim.DIFFICULTIES]
     categories.append((mode, difficulty, sim.utc_today().isoformat()))
     current = (mode, difficulty, day)
     if current not in categories:

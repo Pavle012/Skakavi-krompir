@@ -12,9 +12,9 @@ STRINGS = {
     "menu.replays": "Replays", "menu.quit": "Quit",
 
     # modes / difficulty / effects
-    "mode.Classic": "Classic", "mode.Time Attack": "Time Attack", "mode.Zen": "Zen",
+    "mode.Classic": "Classic", "mode.Time Attack": "Time Attack",
     "difficulty.Easy": "Easy", "difficulty.Normal": "Normal", "difficulty.Hard": "Hard",
-    "effect.invincibility": "Shield", "effect.speed": "Speed",
+    "effect.shield_name": "Shield", "effect.boost": "Speed boost", "effect.slow": "Slow motion",
     "effect.shield": "SHIELD!", "effect.speed_up": "SPEED UP!", "effect.slow_mo": "SLOW MO!",
 
     # HUD
@@ -24,7 +24,7 @@ STRINGS = {
     "ghost.label": "GHOST",
 
     # pause / lose
-    "pause.title": "PAUSED", "pause.resume": "Resume", "pause.end_run": "Finish run",
+    "pause.title": "PAUSED", "pause.resume": "Resume",
     "pause.update": "Update", "pause.main_menu": "Main menu",
     "lose.title": "YOU LOST!", "lose.score": "Final Score: {points}", "lose.restart": "Restart",
     "lose.leaderboard": "Leaderboard", "lose.save_replay": "Save Replay", "lose.saved": "Replay saved!",
@@ -61,16 +61,15 @@ STRINGS = {
     "ach.collector.title": "Powerup Collector", "ach.collector.desc": "Collect 50 powerups",
     "ach.survivor.title": "Survivor", "ach.survivor.desc": "Collect 5 powerups in one run",
     "ach.persistent.title": "Persistent", "ach.persistent.desc": "Play 100 games",
-    "ach.zen_master.title": "Zen Master", "ach.zen_master.desc": "Score 100 points in Zen Mode",
 
     # settings
     "settings.title": "Settings",
-    "settings.sec_gameplay": "Gameplay", "settings.sec_custom": "Custom physics (unranked if changed)",
+    "settings.sec_gameplay": "Gameplay",
     "settings.sec_display": "Display & Performance", "settings.sec_controls": "Controls",
     "settings.sec_audio": "Audio & Online", "settings.sec_assets": "Custom Assets", "settings.sec_danger": "Danger Zone",
-    "settings.difficulty": "Difficulty", "settings.game_mode": "Game Mode", "settings.speed": "Speed",
-    "settings.jump": "Jump Height", "settings.speed_increase": "Speed Increase",
-    "settings.max_fps": "Max FPS", "settings.vsync": "VSync (restart to apply)", "settings.fullscreen": "Fullscreen",
+    "settings.difficulty": "Difficulty", "settings.game_mode": "Game Mode",
+
+    "settings.max_fps": "Max FPS", "settings.fullscreen": "Fullscreen",
     "settings.auto_pause": "Pause when window loses focus", "settings.language": "Language",
     "settings.key_jump": "Jump key", "settings.key_pause": "Pause key", "settings.press_key": "Press a key...",
     "settings.volume": "Volume", "settings.muted": "Muted", "settings.discord": "Discord Rich Presence (restart)",

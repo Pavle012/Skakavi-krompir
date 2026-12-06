@@ -1,0 +1,22 @@
+# /etc/systemd/system/skakavi-records.service
+#
+# Runs the online service straight from the git checkout, so game code (game/sim.py) and server.py can never
+# get out of sync. The database stays where it already is (SKAKAVI_DB).
+[Unit]
+Description=Skakavi Krompir records API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pavle
+WorkingDirectory=/home/pavle/Skakavi-krompir
+Environment=SKAKAVI_DB=/home/pavle/mcservers/records-server/scores.db
+# Best-effort updates (a leading "-" means a failure here never blocks the start).
+ExecStartPre=-/usr/bin/git pull --ff-only
+ExecStartPre=-/home/pavle/Skakavi-krompir/.venv/bin/pip install -q -r requirements-server.txt
+ExecStart=/home/pavle/Skakavi-krompir/.venv/bin/python -m uvicorn server:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
