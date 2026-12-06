@@ -1,0 +1,100 @@
+"""Settings screen (a pygame overlay; tkinter is only used for file pickers)."""
+
+import os
+import shutil
+
+from PIL import Image
+
+from game import fonts, i18n, pygame_ui, settings, sim
+from game.i18n import t
+from shared import dependencies
+
+
+def _upload_font():
+    path = pygame_ui.pick_file(t("settings.pick_font"), ((t("settings.font_files"), "*.ttf"), ("*", "*.*")))
+    if path:
+        shutil.copyfile(path, os.path.join(dependencies.get_user_data_dir(), "font.ttf"))
+        fonts.clear()
+
+
+def _upload_image():
+    path = pygame_ui.pick_file(t("settings.pick_potato"), ((t("settings.png_files"), "*.png"), ("*", "*.*")))
+    if path:
+        data_dir = dependencies.get_user_data_dir()
+        shutil.copyfile(path, os.path.join(data_dir, "potato.png"))
+        with Image.open(os.path.join(data_dir, "potato.png")) as img:
+            img.save(os.path.join(data_dir, "potato.ico"), format="ICO", sizes=[(64, 64)])
+        dependencies.load_global_icon_pil()
+
+
+def _upload_sound(sound_type):
+    path = pygame_ui.pick_file(t("settings.pick_sound"), ((t("settings.audio_files"), "*.wav *.mp3"), ("*", "*.*")))
+    if not path:
+        return
+    dest_dir = dependencies.get_user_sounds_dir()
+    for ext in (".wav", ".mp3"):
+        old = os.path.join(dest_dir, f"{sound_type}{ext}")
+        if os.path.exists(old):
+            os.remove(old)
+    shutil.copyfile(path, os.path.join(dest_dir, sound_type + os.path.splitext(path)[1]))
+
+
+def _labels(prefix, options):
+    return {o: t(f"{prefix}.{o}") for o in options}
+
+
+def start() -> None:
+    """Show the settings screen and persist the result. Only settings are reset by 'Reset'."""
+    current = settings.to_ui(settings.load(force=True))
+
+    def do_reset():
+        current.update(settings.to_ui(settings.DEFAULTS))
+
+    def number(key, label, step=1, fmt="{}"):
+        _typ, default, lo, hi, _ = settings.SCHEMA[key]
+        kind = "int" if isinstance(default, int) and not isinstance(default, bool) else "float"
+        return {"type": kind, "key": key, "label": label, "min": lo, "max": hi,
+                "step": step, "default": default, "display_fmt": fmt}
+
+    def sound_action(label_key, stem):
+        return {"type": "action", "label": t(label_key), "btn_label": t("settings.browse"),
+                "action": lambda: _upload_sound(stem)}
+
+    defs = [
+        {"type": "section", "label": t("settings.sec_gameplay")},
+        {"type": "select", "key": "difficulty", "label": t("settings.difficulty"),
+         "options": list(sim.DIFFICULTIES), "labels": _labels("difficulty", sim.DIFFICULTIES)},
+        {"type": "select", "key": "game_mode", "label": t("settings.game_mode"),
+         "options": list(sim.GAME_MODES), "labels": _labels("mode", sim.GAME_MODES)},
+        {"type": "section", "label": t("settings.sec_custom")},
+        number("base_speed", t("settings.speed")),
+        number("jump_velocity", t("settings.jump")),
+        number("speed_increase", t("settings.speed_increase")),
+        {"type": "section", "label": t("settings.sec_display")},
+        number("max_fps", t("settings.max_fps"), step=10),
+        {"type": "bool", "key": "vsync", "label": t("settings.vsync")},
+        {"type": "bool", "key": "fullscreen", "label": t("settings.fullscreen")},
+        {"type": "bool", "key": "auto_pause", "label": t("settings.auto_pause")},
+        {"type": "select", "key": "language", "label": t("settings.language"),
+         "options": list(settings.LANGUAGES), "labels": i18n.LANGUAGE_NAMES},
+        {"type": "section", "label": t("settings.sec_controls")},
+        {"type": "key", "key": "key_jump", "label": t("settings.key_jump")},
+        {"type": "key", "key": "key_pause", "label": t("settings.key_pause")},
+        {"type": "section", "label": t("settings.sec_audio")},
+        {"type": "slider", "key": "volume", "label": t("settings.volume"), "min": 0.0, "max": 1.0},
+        {"type": "bool", "key": "muted", "label": t("settings.muted")},
+        {"type": "bool", "key": "discord_rich_presence", "label": t("settings.discord")},
+        {"type": "section", "label": t("settings.sec_assets")},
+        {"type": "action", "label": t("settings.upload_font"), "btn_label": t("settings.browse"), "action": _upload_font},
+        {"type": "action", "label": t("settings.upload_potato"), "btn_label": t("settings.browse"), "action": _upload_image},
+        sound_action("settings.upload_jump", "jump"),
+        sound_action("settings.upload_death", "death"),
+        sound_action("settings.upload_score", "score"),
+        sound_action("settings.upload_powerup", "powerup"),
+        sound_action("settings.upload_music", "music"),
+        {"type": "section", "label": t("settings.sec_danger")},
+        {"type": "action", "label": t("settings.reset"), "btn_label": t("settings.reset_btn"), "action": do_reset},
+    ]
+    updated = pygame_ui.draw_settings_screen(defs, current)
+    settings.save(settings.from_ui(updated))
+    i18n.set_language(settings.get("language"))

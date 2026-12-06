@@ -14,7 +14,11 @@ on:
         type: string
 
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: test
     permissions:
       contents: read
     strategy:
@@ -53,13 +57,13 @@ jobs:
 
       - name: Build with Nuitka on Windows
         if: runner.os == 'Windows'
-        run: python -m nuitka --onefile --jobs=4 --windows-console-mode=disable --python-flag=no_docstrings --output-dir=dist --output-filename="Skakavi-Krompir-Windows" --windows-icon-from-ico=assets/potato.ico --include-data-dir=assets=assets --assume-yes-for-downloads --enable-plugin=tk-inter --lto=no original/main.py
+        run: python -m nuitka --onefile --jobs=4 --windows-console-mode=disable --python-flag=no_docstrings --output-dir=dist --output-filename="Skakavi-Krompir-Windows" --windows-icon-from-ico=assets/potato.ico --include-data-dir=assets=assets --assume-yes-for-downloads --enable-plugin=tk-inter --lto=no game/main.py
 
       - name: Build with Nuitka on Linux (x64)
         if: runner.os == 'Linux' && matrix.arch == 'x64'
         run: |
           ARCH=$(dpkg --print-architecture)
-          python -m nuitka --onefile --jobs=$(nproc) --python-flag=no_docstrings --output-dir=dist --output-filename="Skakavi-Krompir-Linux-${ARCH}" --include-data-dir=assets=assets --enable-plugin=tk-inter --static-libpython=yes original/main.py
+          python -m nuitka --onefile --jobs=$(nproc) --python-flag=no_docstrings --output-dir=dist --output-filename="Skakavi-Krompir-Linux-${ARCH}" --include-data-dir=assets=assets --enable-plugin=tk-inter --static-libpython=yes game/main.py
 
       - name: Build for ARM64 (Linux)
         if: runner.os == 'Linux' && matrix.arch == 'aarch64'
@@ -70,7 +74,7 @@ jobs:
           export CXX=clang++
           mkdir -p dist
           ARCH=$(dpkg --print-architecture)
-          python -m nuitka --clang --onefile --jobs=1 --low-memory --python-flag=no_docstrings --output-dir=dist --output-filename="Skakavi-Krompir-Linux-${ARCH}" --include-data-dir=assets=assets --enable-plugin=tk-inter --static-libpython=yes --lto=no original/main.py
+          python -m nuitka --clang --onefile --jobs=1 --low-memory --python-flag=no_docstrings --output-dir=dist --output-filename="Skakavi-Krompir-Linux-${ARCH}" --include-data-dir=assets=assets --enable-plugin=tk-inter --static-libpython=yes --lto=no game/main.py
             
           VERSION=${{ inputs.version }}
           APP_NAME="Skakavi Krompir"
@@ -150,49 +154,6 @@ jobs:
           # Build the .deb package. Output directly to dist folder.
           dpkg-deb --build ${DEBIAN_PACKAGE_DIR} dist/${APP_ID}_${VERSION}_${ARCH}.deb
 
-      - name: Create Flatpak package on Linux (x64)
-        if: runner.os == 'Linux' && matrix.arch == 'x64'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder
-          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08
-          
-          VERSION=${{ inputs.version }}
-          APP_ID="io.github.skakavikrompir"
-          ARCH=$(dpkg --print-architecture)
-          
-          python -c "from PIL import Image; Image.open('assets/potato.png').resize((256, 256)).save('potato-256.png')"
-          
-          cat <<FLATPAK_EOF > ${APP_ID}.yml
-          app-id: ${APP_ID}
-          runtime: org.freedesktop.Platform
-          runtime-version: '25.08'
-          sdk: org.freedesktop.Sdk
-          command: Skakavi-Krompir-Linux-${ARCH}
-          finish-args:
-            - --share=ipc
-            - --socket=x11
-            - --socket=wayland
-            - --device=dri
-            - --socket=pulseaudio
-          modules:
-            - name: game
-              buildsystem: simple
-              build-commands:
-                - install -D Skakavi-Krompir-Linux-${ARCH} /app/bin/Skakavi-Krompir-Linux-${ARCH}
-                - install -D -m 644 potato-256.png /app/share/icons/hicolor/256x256/apps/${APP_ID}.png
-              sources:
-                - type: file
-                  path: dist/Skakavi-Krompir-Linux-${ARCH}
-                  dest-filename: Skakavi-Krompir-Linux-${ARCH}
-                - type: file
-                  path: potato-256.png
-                  dest-filename: potato-256.png
-          FLATPAK_EOF
-          
-          flatpak-builder --user --repo=repo --force-clean build-dir ${APP_ID}.yml
-          flatpak build-bundle repo dist/Skakavi-Krompir-Linux_${VERSION}_${ARCH}.flatpak ${APP_ID}
 
       - uses: actions/upload-artifact@v4
         with:

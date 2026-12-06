@@ -1,327 +1,735 @@
-import asyncio
-import uuid
+"""Skakavi Krompir online service: accounts, friends, chat, lobbies and verified scores.
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel
+Run from the repository root (it imports ``game.sim`` to re-simulate replays)::
+
+    uvicorn server:app --host 0.0.0.0 --port 8000
+
+Environment: ``SKAKAVI_DB`` (SQLite path, default ``scores.db``).
+"""
+
+import asyncio
+import contextlib
+import hashlib
+import hmac
+import json
+import math
+import os
+import secrets
 import sqlite3
+import threading
 import time
+import uuid
+from collections import defaultdict, deque
+from datetime import date
 from typing import Optional
 
-app = FastAPI()
-DB = "scores.db"
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
 
-SECRET_KEY = "GhrMYxwtogB8"
-MAX_SCORE = 999
+from game import sim
 
-class Score(BaseModel):
-    player: str
-    score: int
-    secret: str  # simple anti-cheat
+DB = os.environ.get("SKAKAVI_DB", "scores.db")
+ROOT = os.path.dirname(os.path.abspath(__file__))
+POWERUP_TYPES = sim.load_powerup_types(os.path.join(ROOT, "assets"))
 
-class UserRegistration(BaseModel):
-    username: str
+SESSION_TTL = 60 * 24 * 3600
+MAX_NAME_LEN = 24
+MAX_SESSIONS = 50
+MAX_PLAYERS_PER_SESSION = 16
+SESSION_IDLE_SECONDS = 300
+SCRYPT_PARAMS = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}
 
-class FriendRequestPayload(BaseModel):
-    requester: str
-    target: str
-    message: Optional[str] = None
 
-class FriendActionPayload(BaseModel):
-    user: str
-    friend: str
+# ---------------------------------------------------------------------------
+# Small utilities
+# ---------------------------------------------------------------------------
+class RateLimiter:
+    """Sliding-window limiter: at most ``limit`` hits per ``window`` seconds per key."""
 
-class HostRegistration(BaseModel):
-    owner: str
-    host_name: str
-    external_ip: str
-    port: int
-    description: Optional[str] = "Skakavi Krompir host"
+    def __init__(self, limit: int, window: float):
+        self.limit, self.window = limit, window
+        self.hits: dict[str, deque] = defaultdict(deque)
+        self.lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        with self.lock:
+            q = self.hits[key]
+            while q and now - q[0] > self.window:
+                q.popleft()
+            if len(q) >= self.limit:
+                return False
+            q.append(now)
+            if not q:
+                self.hits.pop(key, None)
+            return True
+
+
+login_limiter = RateLimiter(10, 300)
+register_limiter = RateLimiter(5, 3600)
+submit_limiter = RateLimiter(30, 60)
+chat_limiter = RateLimiter(30, 60)
+session_limiter = RateLimiter(10, 300)
+verify_slots = threading.BoundedSemaphore(2)
+
+
+def client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    return forwarded or (request.client.host if request.client else "unknown")
+
+
+def clean_name(raw: str) -> str:
+    """Validate a player name (1-24 printable characters)."""
+    name = raw.strip()
+    if not name or len(name) > MAX_NAME_LEN or not name.isprintable():
+        raise HTTPException(status_code=400, detail="Invalid name")
+    return name
+
+
+def now() -> int:
+    return int(time.time())
+
+
+# ---------------------------------------------------------------------------
+# Database
+# ---------------------------------------------------------------------------
+@contextlib.contextmanager
+def db():
+    conn = sqlite3.connect(DB, timeout=10)
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode(), salt=salt, **SCRYPT_PARAMS)
+    return f"scrypt${salt.hex()}${digest.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        scheme, salt_hex, digest_hex = stored.split("$")
+        if scheme != "scrypt":
+            return False
+        digest = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt_hex), **SCRYPT_PARAMS)
+        return hmac.compare_digest(digest.hex(), digest_hex)
+    except (ValueError, TypeError):
+        return False
+
+
+def init_db() -> None:
+    with db() as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("""CREATE TABLE IF NOT EXISTS scores (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, player TEXT, score INTEGER)""")
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(scores)")}
+        for column, ddl in (
+            ("mode", "TEXT DEFAULT 'Classic'"), ("difficulty", "TEXT DEFAULT 'Normal'"), ("day", "TEXT"),
+            ("verified", "INTEGER DEFAULT 0"), ("steps", "INTEGER"), ("created_at", "INTEGER"),
+        ):
+            if column not in existing:
+                conn.execute(f"ALTER TABLE scores ADD COLUMN {column} {ddl}")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_scores_board ON scores (verified, mode, difficulty, day)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS accounts (
+            username TEXT PRIMARY KEY, password TEXT, created_at INTEGER)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS sessions (
+            token_hash TEXT PRIMARY KEY, username TEXT, created_at INTEGER, expires_at INTEGER)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS friend_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, requester TEXT, target TEXT, message TEXT,
+            status TEXT, created_at INTEGER, UNIQUE(requester, target))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS friendships (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_a TEXT, user_b TEXT, created_at INTEGER,
+            UNIQUE(user_a, user_b))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS hosts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT UNIQUE, host_name TEXT, external_ip TEXT,
+            port INTEGER, description TEXT, updated_at INTEGER, session_id TEXT)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS chat_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, recipient TEXT, message TEXT, created_at INTEGER)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, kind TEXT, payload TEXT,
+            created_at INTEGER, read_at INTEGER, UNIQUE(username, kind, payload))""")
+        # Hash any plaintext passwords left over from older versions.
+        for username, stored in conn.execute("SELECT username, password FROM accounts").fetchall():
+            if not str(stored).startswith("scrypt$"):
+                conn.execute("UPDATE accounts SET password = ? WHERE username = ?",
+                             (hash_password(str(stored)), username))
+        conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now(),))
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    yield
+    for session in list(multiplayer_sessions.values()):
+        session.running = False
+
+
+app = FastAPI(title="Skakavi Krompir service", lifespan=lifespan)
+
+
+# ---------------------------------------------------------------------------
+# Authentication
+# ---------------------------------------------------------------------------
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def issue_token(username: str) -> str:
+    token = secrets.token_urlsafe(32)
+    with db() as conn:
+        conn.execute("INSERT INTO sessions (token_hash, username, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                     (_token_hash(token), username, now(), now() + SESSION_TTL))
+    return token
+
+
+def user_from_header(authorization: Optional[str]) -> Optional[str]:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    token = authorization[7:].strip()
+    with db() as conn:
+        row = conn.execute("SELECT username FROM sessions WHERE token_hash = ? AND expires_at > ?",
+                           (_token_hash(token), now())).fetchone()
+    return row[0] if row else None
+
+
+def optional_user(authorization: Optional[str] = Header(default=None)) -> Optional[str]:
+    return user_from_header(authorization)
+
+
+def current_user(authorization: Optional[str] = Header(default=None)) -> str:
+    user = user_from_header(authorization)
+    if not user:
+        raise HTTPException(status_code=401, detail="Sign in required")
+    return user
 
 
 class AuthRequest(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=128)
 
 
-class ChatMessagePayload(BaseModel):
-    sender: str
+def _notify_friends_online(username: str) -> None:
+    for friend in friends_of(username):
+        add_notification(friend, "friend_online", f"{username} is online")
+
+
+@app.post("/auth/register")
+def auth_register(auth: AuthRequest, request: Request):
+    if not register_limiter.allow(client_ip(request)):
+        raise HTTPException(status_code=429, detail="Too many sign-ups")
+    username = clean_name(auth.username)
+    if len(auth.password) < 4:
+        raise HTTPException(status_code=400, detail="Password too short")
+    with db() as conn:
+        if conn.execute("SELECT 1 FROM accounts WHERE username = ?", (username,)).fetchone():
+            raise HTTPException(status_code=409, detail="Name already taken")
+        conn.execute("INSERT INTO accounts (username, password, created_at) VALUES (?, ?, ?)",
+                     (username, hash_password(auth.password), now()))
+    return {"status": "created", "username": username, "token": issue_token(username)}
+
+
+@app.post("/auth/login")
+def auth_login(auth: AuthRequest, request: Request):
+    username = auth.username.strip()
+    if not username or not auth.password:
+        raise HTTPException(status_code=400, detail="Username and password required")
+    if not (login_limiter.allow(f"ip:{client_ip(request)}") and login_limiter.allow(f"user:{username}")):
+        raise HTTPException(status_code=429, detail="Too many attempts, try later")
+    with db() as conn:
+        row = conn.execute("SELECT password FROM accounts WHERE username = ?", (username,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="No such account")
+    if not verify_password(auth.password, row[0]):
+        raise HTTPException(status_code=401, detail="Invalid password")
+    _notify_friends_online(username)
+    return {"status": "login", "username": username, "token": issue_token(username)}
+
+
+@app.get("/auth/me")
+def auth_me(user: str = Depends(current_user)):
+    return {"username": user}
+
+
+@app.post("/auth/logout")
+def auth_logout(authorization: Optional[str] = Header(default=None)):
+    if authorization and authorization.lower().startswith("bearer "):
+        with db() as conn:
+            conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(authorization[7:].strip()),))
+    return {"status": "ok"}
+
+
+def account_exists(username: str) -> bool:
+    with db() as conn:
+        return conn.execute("SELECT 1 FROM accounts WHERE username = ?", (username,)).fetchone() is not None
+
+
+# ---------------------------------------------------------------------------
+# Verified scores and leaderboards
+# ---------------------------------------------------------------------------
+class RunSubmission(BaseModel):
+    player: str
+    seed: int = Field(ge=0, lt=2**63)
+    config: dict
+    inputs: list[int] = Field(max_length=60000)
+    day: Optional[str] = None
+
+
+def _board_where(mode: str, difficulty: str, day: Optional[str]):
+    if day:
+        return "verified = 1 AND day = ?", (day,)
+    return "verified = 1 AND day IS NULL AND mode = ? AND difficulty = ?", (mode, difficulty)
+
+
+@app.post("/scores/submit")
+def submit_run(body: RunSubmission, request: Request, user: Optional[str] = Depends(optional_user)):
+    """Re-simulate the run from its inputs; the *server-computed* score is what counts."""
+    if not submit_limiter.allow(client_ip(request)):
+        raise HTTPException(status_code=429, detail="Slow down")
+    player = clean_name(body.player)
+    if account_exists(player) and user != player:
+        raise HTTPException(status_code=401, detail="Sign in to submit scores under a registered name")
+
+    cfg = sim.RunConfig.from_dict(body.config, seed=body.seed)
+    if not cfg.is_ranked():
+        raise HTTPException(status_code=422, detail="Only default-physics Classic/Time Attack runs are ranked")
+
+    day = None
+    if body.day:
+        try:
+            day_date = date.fromisoformat(body.day)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Bad day") from None
+        if abs((day_date - sim.utc_today()).days) > 1:
+            raise HTTPException(status_code=422, detail="Daily challenge expired")
+        if body.seed != sim.daily_seed(day_date) or cfg.difficulty != "Normal" or cfg.game_mode != "Classic":
+            raise HTTPException(status_code=422, detail="Not the daily configuration")
+        day = day_date.isoformat()
+
+    if not verify_slots.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="Verifier busy, retry shortly")
+    try:
+        result = sim.simulate(cfg, body.inputs, POWERUP_TYPES)
+    finally:
+        verify_slots.release()
+    if not result.finished:
+        raise HTTPException(status_code=422, detail="Run did not end")
+    if result.points <= 0:
+        return {"score": 0, "rank": None, "personal_best": False, "world_record": False}
+
+    where, params = _board_where(cfg.game_mode, cfg.difficulty, day)
+    with db() as conn:
+        prev_best = conn.execute(f"SELECT MAX(score) FROM scores WHERE {where} AND player = ?",
+                                 (*params, player)).fetchone()[0] or 0
+        top = conn.execute(f"SELECT MAX(score) FROM scores WHERE {where}", params).fetchone()[0] or 0
+        conn.execute(
+            "INSERT INTO scores (player, score, mode, difficulty, day, verified, steps, created_at) "
+            "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+            (player, result.points, cfg.game_mode, cfg.difficulty, day, result.steps, now()),
+        )
+        rank = conn.execute(
+            f"SELECT COUNT(*) FROM (SELECT player FROM scores WHERE {where} GROUP BY player HAVING MAX(score) > ?)",
+            (*params, result.points),
+        ).fetchone()[0] + 1
+    return {"score": result.points, "rank": rank,
+            "personal_best": result.points > prev_best, "world_record": result.points > top}
+
+
+@app.get("/leaderboard")
+def leaderboard(mode: str = "Classic", difficulty: str = "Normal", day: Optional[str] = None,
+                limit: int = Query(default=15, ge=1, le=100)):
+    if mode not in sim.RANKED_MODES or difficulty not in sim.DIFFICULTIES:
+        raise HTTPException(status_code=400, detail="Unknown category")
+    where, params = _board_where(mode, difficulty, day)
+    with db() as conn:
+        rows = conn.execute(
+            f"SELECT player, MAX(score) AS best FROM scores WHERE {where} "
+            "GROUP BY player ORDER BY best DESC, MIN(created_at) ASC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+    return [{"player": r[0], "score": r[1]} for r in rows]
+
+
+@app.post("/submit")
+def legacy_submit():
+    raise HTTPException(status_code=410, detail="Update the game: scores are now verified from replays")
+
+
+# ---------------------------------------------------------------------------
+# Friends, chat, notifications
+# ---------------------------------------------------------------------------
+def add_notification(username: str, kind: str, payload: str) -> None:
+    with db() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO notifications (username, kind, payload, created_at, read_at) VALUES (?, ?, ?, ?, NULL)",
+            (username, kind, payload, now()))
+
+
+def friends_of(username: str) -> list[str]:
+    with db() as conn:
+        return [r[0] for r in conn.execute("SELECT user_b FROM friendships WHERE user_a = ?", (username,))]
+
+
+def are_friends(a: str, b: str) -> bool:
+    return a != b and b in friends_of(a)
+
+
+class FriendRequestIn(BaseModel):
+    target: str
+    message: Optional[str] = Field(default=None, max_length=200)
+
+
+class RequesterIn(BaseModel):
+    requester: str
+
+
+class FriendIn(BaseModel):
+    friend: str
+
+
+class ChatIn(BaseModel):
     recipient: str
-    message: str
+    message: str = Field(min_length=1, max_length=500)
 
 
-class NotificationActionPayload(BaseModel):
-    username: str
+class NotificationIn(BaseModel):
     notification_id: Optional[int] = None
 
 
-class MultiplayerSessionRegistration(BaseModel):
-    owner: str
-    host_name: str
-    description: Optional[str] = "Skakavi Krompir host"
+@app.post("/friends/request")
+def request_friend(req: FriendRequestIn, user: str = Depends(current_user)):
+    target = req.target.strip()
+    if target == user:
+        raise HTTPException(status_code=400, detail="Cannot friend yourself")
+    if not account_exists(target):
+        raise HTTPException(status_code=404, detail="No such account")
+    if are_friends(user, target):
+        raise HTTPException(status_code=400, detail="Already friends")
+    with db() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO friend_requests (requester, target, message, status, created_at) "
+            "VALUES (?, ?, ?, 'pending', ?)", (user, target, req.message or "", now()))
+    add_notification(target, "friend_request", f"{user} sent you a friend request")
+    return {"status": "pending"}
+
+
+def _resolve_request(requester: str, user: str, status: str) -> None:
+    with db() as conn:
+        row = conn.execute("SELECT status FROM friend_requests WHERE requester = ? AND target = ?",
+                           (requester, user)).fetchone()
+        if not row or row[0] != "pending":
+            raise HTTPException(status_code=404, detail="Friend request not found")
+        conn.execute("UPDATE friend_requests SET status = ? WHERE requester = ? AND target = ?",
+                     (status, requester, user))
+        if status == "accepted":
+            for a, b in ((requester, user), (user, requester)):
+                conn.execute("INSERT OR IGNORE INTO friendships (user_a, user_b, created_at) VALUES (?, ?, ?)",
+                             (a, b, now()))
+
+
+@app.post("/friends/accept")
+def accept_friend(req: RequesterIn, user: str = Depends(current_user)):
+    _resolve_request(req.requester, user, "accepted")
+    return {"status": "accepted"}
+
+
+@app.post("/friends/reject")
+def reject_friend(req: RequesterIn, user: str = Depends(current_user)):
+    _resolve_request(req.requester, user, "rejected")
+    return {"status": "rejected"}
+
+
+@app.get("/friends/requests")
+def list_pending_requests(user: str = Depends(current_user)):
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT requester, message, created_at FROM friend_requests "
+            "WHERE target = ? AND status = 'pending' ORDER BY created_at DESC", (user,)).fetchall()
+    return [{"requester": r[0], "message": r[1], "created_at": r[2]} for r in rows]
+
+
+@app.post("/friends/remove")
+def remove_friend(req: FriendIn, user: str = Depends(current_user)):
+    with db() as conn:
+        conn.execute("DELETE FROM friendships WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?)",
+                     (user, req.friend, req.friend, user))
+    return {"status": "removed"}
+
+
+@app.get("/friends")
+def list_friends(user: str = Depends(current_user)):
+    return [{"friend": f} for f in friends_of(user)]
+
+
+@app.post("/chat/send")
+def send_chat(msg: ChatIn, user: str = Depends(current_user)):
+    if not chat_limiter.allow(user):
+        raise HTTPException(status_code=429, detail="Slow down")
+    if not are_friends(user, msg.recipient):
+        raise HTTPException(status_code=403, detail="You can only chat with friends")
+    with db() as conn:
+        conn.execute("INSERT INTO chat_messages (sender, recipient, message, created_at) VALUES (?, ?, ?, ?)",
+                     (user, msg.recipient, msg.message, now()))
+    add_notification(msg.recipient, "chat", f"{user}: {msg.message}")
+    return {"status": "sent"}
+
+
+@app.get("/chat")
+def list_chat(user: str = Depends(current_user)):
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT sender, recipient, message, created_at FROM chat_messages "
+            "WHERE recipient = ? OR sender = ? ORDER BY created_at DESC LIMIT 100", (user, user)).fetchall()
+    return [{"sender": r[0], "recipient": r[1], "message": r[2], "created_at": r[3]} for r in rows]
+
+
+@app.get("/notifications")
+def list_notifications(user: str = Depends(current_user)):
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT id, kind, payload, created_at FROM notifications "
+            "WHERE username = ? AND read_at IS NULL ORDER BY created_at DESC", (user,)).fetchall()
+    return [{"id": r[0], "kind": r[1], "payload": r[2], "created_at": r[3]} for r in rows]
+
+
+@app.post("/notifications/read")
+def mark_notifications_read(payload: NotificationIn, user: str = Depends(current_user)):
+    with db() as conn:
+        if payload.notification_id is not None:
+            conn.execute("UPDATE notifications SET read_at = ? WHERE username = ? AND id = ?",
+                         (now(), user, payload.notification_id))
+        else:
+            conn.execute("UPDATE notifications SET read_at = ? WHERE username = ?", (now(), user))
+    return {"status": "ok"}
+
+
+def _host_rows(where: str = "", params: tuple = ()):
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT owner, host_name, external_ip, port, description, updated_at, session_id FROM hosts "
+            f"{where} ORDER BY updated_at DESC", params).fetchall()
+    return [{"owner": r[0], "host_name": r[1], "external_ip": r[2], "port": r[3],
+             "description": r[4], "updated_at": r[5], "session_id": r[6]} for r in rows]
+
+
+@app.get("/hosts/list")
+def list_hosts(_user: str = Depends(current_user)):
+    return _host_rows()
+
+
+@app.get("/hosts/friends")
+def list_friend_hosts(user: str = Depends(current_user)):
+    friends = friends_of(user)
+    if not friends:
+        return []
+    return _host_rows(f"WHERE owner IN ({','.join('?' * len(friends))})", tuple(friends))
+
+
+# ---------------------------------------------------------------------------
+# Multiplayer lobbies
+# ---------------------------------------------------------------------------
+def _finite(value, lo: float, hi: float) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) and lo <= value <= hi else None
 
 
 class MultiplayerSession:
-    def __init__(self, session_id: str, owner: str):
+    MAX_PACKETS_PER_SECOND = 80
+    MAX_SCORE_STEP = 40
+
+    def __init__(self, session_id: str, owner: str, admin_key: str):
         self.session_id = session_id
         self.owner = owner
-        self.admin_name = owner
+        self.admin_key = admin_key
         self.current_seed = int(time.time() * 1000)
-        self.connections = {}
-        self.players = {}
+        self.connections: dict = {}
+        self.players: dict[str, dict] = {}
+        self.packet_times: dict = {}
         self.running = True
+        self.dirty = True
+        self.last_broadcast = 0.0
+        self.empty_since = time.monotonic()
+        self.task: Optional[asyncio.Task] = None
 
-    async def broadcast_loop(self):
-        while self.running:
-            await self.broadcast({"type": "state_update", "players": list(self.players.values())})
-            await asyncio.sleep(1 / 30)
+    # --- lifecycle ---
+    async def run(self) -> None:
+        """Broadcast state at up to 30 Hz, but only when something changed (plus a heartbeat)."""
+        try:
+            while self.running:
+                await asyncio.sleep(1 / 30)
+                t = time.monotonic()
+                if self.connections:
+                    self.empty_since = t
+                elif t - self.empty_since > SESSION_IDLE_SECONDS:
+                    break
+                if self.connections and (self.dirty or t - self.last_broadcast > 2.0):
+                    self.dirty = False
+                    self.last_broadcast = t
+                    await self.broadcast({"type": "state_update", "players": list(self.players.values())})
+        finally:
+            self.running = False
+            close_session(self.session_id)
 
-    async def broadcast(self, packet):
-        disconnected = []
+    async def broadcast(self, packet: dict) -> None:
         for websocket in list(self.connections):
             try:
                 await websocket.send_json(packet)
             except Exception:
-                disconnected.append(websocket)
-        for websocket in disconnected:
-            self.remove_player(websocket)
+                self.remove_player(websocket)
 
-    async def send(self, websocket, packet):
+    async def send(self, websocket, packet: dict) -> None:
         await websocket.send_json(packet)
 
-    def add_player(self, websocket):
+    # --- players ---
+    def add_player(self, websocket) -> Optional[str]:
+        if len(self.connections) >= MAX_PLAYERS_PER_SESSION:
+            return None
         player_id = str(uuid.uuid4())
         self.connections[websocket] = player_id
-        self.players[player_id] = {
-            "id": player_id,
-            "name": "Unknown",
-            "x": 100,
-            "y": -1000,
-            "rot": 0,
-            "alive": True,
-            "ready": False,
-            "score": 0,
-            "is_admin": False,
-        }
+        self.packet_times[websocket] = deque()
+        self.players[player_id] = {"id": player_id, "name": "Unknown", "x": 100, "y": -1000, "rot": 0,
+                                   "alive": True, "ready": False, "score": 0, "is_admin": False}
+        self.dirty = True
         return player_id
 
-    def remove_player(self, websocket):
+    def remove_player(self, websocket) -> None:
         player_id = self.connections.pop(websocket, None)
+        self.packet_times.pop(websocket, None)
         if player_id is not None:
             self.players.pop(player_id, None)
+            self.dirty = True
 
-    async def process_packet(self, websocket, packet):
+    def _rate_ok(self, websocket) -> bool:
+        times = self.packet_times.get(websocket)
+        if times is None:
+            return False
+        t = time.monotonic()
+        while times and t - times[0] > 1.0:
+            times.popleft()
+        if len(times) >= self.MAX_PACKETS_PER_SECOND:
+            return False
+        times.append(t)
+        return True
+
+    async def process_packet(self, websocket, packet) -> None:
+        if not isinstance(packet, dict) or not self._rate_ok(websocket):
+            return
         player_id = self.connections.get(websocket)
-        player = self.players.get(player_id)
+        player = self.players.get(player_id) if player_id else None
         if not player:
             return
+        kind = packet.get("type")
 
-        packet_type = packet.get("type")
-        if packet_type == "join":
-            player["name"] = packet.get("name", "Player")
-            player["is_admin"] = player["name"] == self.admin_name
-        elif packet_type == "update":
-            for key in ("x", "y", "rot", "alive", "score"):
-                if key in packet:
-                    player[key] = packet[key]
-        elif packet_type == "ready":
-            player["ready"] = packet.get("ready", True)
-            if self.players and all(item["ready"] for item in self.players.values()):
+        if kind == "join":
+            name = str(packet.get("name", "Player")).strip()
+            player["name"] = name[:MAX_NAME_LEN] if name and name.isprintable() else "Player"
+            key = packet.get("admin_key")
+            player["is_admin"] = isinstance(key, str) and hmac.compare_digest(key, self.admin_key)
+            self.dirty = True
+        elif kind == "update":
+            self._apply_update(player, packet)
+        elif kind == "ready":
+            player["ready"] = bool(packet.get("ready", True))
+            self.dirty = True
+            if self.players and all(p["ready"] for p in self.players.values()):
                 await self.start_game()
-        elif packet_type == "admin_start" and player["is_admin"]:
+        elif kind == "admin_start" and player["is_admin"]:
             await self.start_game()
-        elif packet_type == "admin_kick" and player["is_admin"]:
+        elif kind == "admin_kick" and player["is_admin"]:
             target_id = packet.get("target_id")
             for target_socket, target_player_id in list(self.connections.items()):
-                if target_player_id == target_id:
+                if target_player_id == target_id and target_socket is not websocket:
                     await self.send(target_socket, {"type": "kicked"})
                     self.remove_player(target_socket)
                     await target_socket.close()
                     break
 
-    async def start_game(self):
+    def _apply_update(self, player: dict, packet: dict) -> None:
+        x = _finite(packet.get("x"), 0, sim.WIDTH)
+        y = _finite(packet.get("y"), -300, sim.HEIGHT + 500)
+        rot = _finite(packet.get("rot"), -720, 720)
+        if x is None or y is None or rot is None:
+            return
+        player.update(x=x, y=y, rot=rot)
+        alive = packet.get("alive")
+        if alive is False:
+            player["alive"] = False
+        score = packet.get("score")
+        if isinstance(score, int) and not isinstance(score, bool):
+            if player["score"] <= score <= min(100000, player["score"] + self.MAX_SCORE_STEP):
+                player["score"] = score
+        self.dirty = True
+
+    async def start_game(self) -> None:
         self.current_seed = int(time.time() * 1000)
         for player in self.players.values():
-            player["ready"] = False
-            player["alive"] = True
-            player["score"] = 0
+            player.update(ready=False, alive=True, score=0)
+        self.dirty = True
         await self.broadcast({"type": "start_game", "seed": self.current_seed})
 
 
-multiplayer_sessions = {}
+multiplayer_sessions: dict[str, MultiplayerSession] = {}
 
 
-def get_db_connection():
-    return sqlite3.connect(DB, check_same_thread=False)
+def close_session(session_id: str) -> None:
+    """Stop a lobby and remove it from the host directory."""
+    session = multiplayer_sessions.pop(session_id, None)
+    if session:
+        session.running = False
+    with db() as conn:
+        conn.execute("DELETE FROM hosts WHERE session_id = ?", (session_id,))
 
 
-def init_db():
-    with get_db_connection() as conn:
-        conn.execute("""
-        CREATE TABLE IF NOT EXISTS scores (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            player TEXT,
-            score INTEGER
-        )
-        """)
-        conn.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            username TEXT PRIMARY KEY,
-            created_at INTEGER
-        )
-        """)
-        conn.execute("""
-        CREATE TABLE IF NOT EXISTS friend_requests (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            requester TEXT,
-            target TEXT,
-            message TEXT,
-            status TEXT,
-            created_at INTEGER,
-            UNIQUE(requester, target)
-        )
-        """)
-        conn.execute("""
-        CREATE TABLE IF NOT EXISTS friendships (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_a TEXT,
-            user_b TEXT,
-            created_at INTEGER,
-            UNIQUE(user_a, user_b)
-        )
-        """)
-        conn.execute("""
-        CREATE TABLE IF NOT EXISTS hosts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            owner TEXT UNIQUE,
-            host_name TEXT,
-            external_ip TEXT,
-            port INTEGER,
-            description TEXT,
-            updated_at INTEGER,
-            session_id TEXT
-        )
-        """)
-        try:
-            conn.execute("ALTER TABLE hosts ADD COLUMN session_id TEXT")
-        except sqlite3.OperationalError:
-            pass
-        conn.execute("""
-        CREATE TABLE IF NOT EXISTS accounts (
-            username TEXT PRIMARY KEY,
-            password TEXT,
-            created_at INTEGER
-        )
-        """)
-        conn.execute("""
-        CREATE TABLE IF NOT EXISTS chat_messages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            sender TEXT,
-            recipient TEXT,
-            message TEXT,
-            created_at INTEGER
-        )
-        """)
-        conn.execute("""
-        CREATE TABLE IF NOT EXISTS notifications (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT,
-            kind TEXT,
-            payload TEXT,
-            created_at INTEGER,
-            read_at INTEGER,
-            UNIQUE(username, kind, payload)
-        )
-        """)
+class SessionIn(BaseModel):
+    owner: str = Field(max_length=64)
+    host_name: str = Field(max_length=64)
+    description: Optional[str] = Field(default="Skakavi Krompir host", max_length=120)
 
 
-def add_user(username: str):
-    now = int(time.time())
-    with get_db_connection() as conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO users (username, created_at) VALUES (?, ?)",
-            (username, now)
-        )
-
-
-def add_notification(username: str, kind: str, payload: str):
-    now = int(time.time())
-    with get_db_connection() as conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO notifications (username, kind, payload, created_at, read_at) VALUES (?, ?, ?, ?, NULL)",
-            (username, kind, payload, now)
-        )
-
-
-def friend_exists(user_a: str, user_b: str) -> bool:
-    if user_a == user_b:
-        return False
-    with get_db_connection() as conn:
-        row = conn.execute(
-            "SELECT 1 FROM friendships WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?)",
-            (user_a, user_b, user_b, user_a)
-        ).fetchone()
-    return row is not None
-
-
-def create_friendship(user_a: str, user_b: str):
-    if user_a == user_b:
-        return
-    if friend_exists(user_a, user_b):
-        return
-    now = int(time.time())
-    with get_db_connection() as conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO friendships (user_a, user_b, created_at) VALUES (?, ?, ?)",
-            (user_a, user_b, now)
-        )
-        conn.execute(
-            "INSERT OR IGNORE INTO friendships (user_a, user_b, created_at) VALUES (?, ?, ?)",
-            (user_b, user_a, now)
-        )
-
-
-def remove_friendship(user_a: str, user_b: str):
-    with get_db_connection() as conn:
-        conn.execute(
-            "DELETE FROM friendships WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?)",
-            (user_a, user_b, user_b, user_a)
-        )
-
-
-@app.on_event("startup")
-def startup_event():
-    init_db()
+class SessionEnd(BaseModel):
+    session_id: str
+    admin_key: str
 
 
 @app.post("/multiplayer/sessions")
-async def create_multiplayer_session(session: MultiplayerSessionRegistration):
-    add_user(session.owner)
-    session_id = str(uuid.uuid4())
-    previous_session_id = None
-    with get_db_connection() as conn:
-        row = conn.execute(
-            "SELECT session_id FROM hosts WHERE owner = ?",
-            (session.owner,),
-        ).fetchone()
-        if row:
-            previous_session_id = row[0]
-        now = int(time.time())
-        conn.execute(
-            "INSERT INTO hosts (owner, host_name, external_ip, port, description, updated_at, session_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(owner) DO UPDATE SET host_name = excluded.host_name, "
-            "external_ip = excluded.external_ip, port = excluded.port, "
-            "description = excluded.description, updated_at = excluded.updated_at, "
-            "session_id = excluded.session_id",
-            (session.owner, session.host_name, "server", 443, session.description, now, session_id),
-        )
+async def create_multiplayer_session(body: SessionIn, request: Request, user: Optional[str] = Depends(optional_user)):
+    if not session_limiter.allow(client_ip(request)):
+        raise HTTPException(status_code=429, detail="Too many lobbies")
+    if len(multiplayer_sessions) >= MAX_SESSIONS:
+        raise HTTPException(status_code=503, detail="Server is full")
+    owner = user or clean_name(body.owner)
+    session_id, admin_key = str(uuid.uuid4()), secrets.token_urlsafe(16)
 
-    if previous_session_id in multiplayer_sessions:
-        multiplayer_sessions[previous_session_id].running = False
-        multiplayer_sessions.pop(previous_session_id, None)
-    multiplayer_sessions[session_id] = MultiplayerSession(session_id, session.owner)
-    asyncio.create_task(multiplayer_sessions[session_id].broadcast_loop())
-    return {"session_id": session_id}
+    if user:  # signed-in hosts are listed for their friends; one lobby per account
+        with db() as conn:
+            row = conn.execute("SELECT session_id FROM hosts WHERE owner = ?", (user,)).fetchone()
+        if row and row[0]:
+            close_session(row[0])
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO hosts (owner, host_name, external_ip, port, description, updated_at, session_id) "
+                "VALUES (?, ?, 'server', 443, ?, ?, ?) ON CONFLICT(owner) DO UPDATE SET "
+                "host_name = excluded.host_name, description = excluded.description, "
+                "updated_at = excluded.updated_at, session_id = excluded.session_id",
+                (user, body.host_name.strip()[:64] or f"{user}'s host", body.description, now(), session_id))
+
+    session = MultiplayerSession(session_id, owner, admin_key)
+    session.task = asyncio.create_task(session.run())
+    multiplayer_sessions[session_id] = session
+    return {"session_id": session_id, "admin_key": admin_key}
+
+
+@app.post("/multiplayer/sessions/end")
+def end_multiplayer_session(body: SessionEnd):
+    session = multiplayer_sessions.get(body.session_id)
+    if not session or not hmac.compare_digest(body.admin_key, session.admin_key):
+        raise HTTPException(status_code=403, detail="Not the session admin")
+    close_session(body.session_id)
+    return {"status": "ok"}
 
 
 @app.websocket("/multiplayer/ws/{session_id}")
@@ -330,300 +738,30 @@ async def multiplayer_websocket(websocket: WebSocket, session_id: str):
     if not session or not session.running:
         await websocket.close(code=1008)
         return
-
     await websocket.accept()
-    session.add_player(websocket)
-    player_id = session.connections[websocket]
-    await session.send(websocket, {
-        "type": "welcome",
-        "id": player_id,
-        "seed": session.current_seed,
-    })
+    player_id = session.add_player(websocket)
+    if player_id is None:
+        await websocket.close(code=1013)
+        return
+    await session.send(websocket, {"type": "welcome", "id": player_id, "seed": session.current_seed})
     try:
         while True:
-            await session.process_packet(websocket, await websocket.receive_json())
-    except WebSocketDisconnect:
-        session.remove_player(websocket)
+            text = await websocket.receive_text()
+            if len(text) > 1024:
+                continue
+            try:
+                packet = json.loads(text)
+            except ValueError:
+                continue
+            await session.process_packet(websocket, packet)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
     except Exception:
+        pass
+    finally:
         session.remove_player(websocket)
 
 
-@app.post("/submit")
-def submit(score: Score):
-    if score.secret != SECRET_KEY:
-        raise HTTPException(status_code=403, detail="Invalid secret")
-
-    if score.score < 0 or score.score > MAX_SCORE:
-        raise HTTPException(status_code=400, detail="Invalid score")
-
-    with get_db_connection() as conn:
-        conn.execute(
-            "INSERT INTO scores (player, score) VALUES (?, ?)",
-            (score.player, score.score)
-        )
-
-    return {"status": "ok"}
-
-
-@app.get("/leaderboard")
-def leaderboard(limit: int = 10):
-    with get_db_connection() as conn:
-        rows = conn.execute(
-            "SELECT player, score FROM scores ORDER BY score DESC LIMIT ?",
-            (limit,)
-        ).fetchall()
-
-    return [{"player": r[0], "score": r[1]} for r in rows]
-
-
-@app.post("/auth/login")
-def auth_login(auth: AuthRequest):
-    username = auth.username.strip()
-    password = auth.password.strip()
-    if not username:
-        raise HTTPException(status_code=400, detail="Username required")
-    if not password:
-        raise HTTPException(status_code=400, detail="Password required")
-    now = int(time.time())
-    with get_db_connection() as conn:
-        row = conn.execute("SELECT password FROM accounts WHERE username = ?", (username,)).fetchone()
-        if row is None:
-            conn.execute("INSERT INTO accounts (username, password, created_at) VALUES (?, ?, ?)", (username, password, now))
-            created = True
-        elif row[0] != password:
-            raise HTTPException(status_code=401, detail="Invalid password")
-        else:
-            created = False
-    # Notify every currently registered friend that this user came online.
-    with get_db_connection() as conn:
-        rows = conn.execute(
-            "SELECT user_b FROM friendships WHERE user_a = ? UNION SELECT user_a FROM friendships WHERE user_b = ?",
-            (username, username),
-        ).fetchall()
-    for row in rows:
-        friend = row[0]
-        add_notification(friend, "friend_online", f"{username} is online")
-    return {"status": "created" if created else "login", "username": username}
-
-
-@app.get("/chat/{username}")
-def list_chat(username: str):
-    with get_db_connection() as conn:
-        rows = conn.execute(
-            "SELECT sender, recipient, message, created_at FROM chat_messages WHERE recipient = ? OR sender = ? ORDER BY created_at DESC LIMIT 100",
-            (username, username),
-        ).fetchall()
-    return [{"sender": r[0], "recipient": r[1], "message": r[2], "created_at": r[3]} for r in rows]
-
-
-@app.post("/chat/send")
-def send_chat(msg: ChatMessagePayload):
-    add_user(msg.sender)
-    add_user(msg.recipient)
-    now = int(time.time())
-    with get_db_connection() as conn:
-        conn.execute(
-            "INSERT INTO chat_messages (sender, recipient, message, created_at) VALUES (?, ?, ?, ?)",
-            (msg.sender, msg.recipient, msg.message, now),
-        )
-        conn.execute(
-            "INSERT OR IGNORE INTO notifications (username, kind, payload, created_at, read_at) VALUES (?, ?, ?, ?, NULL)",
-            (msg.recipient, "chat", f"{msg.sender}: {msg.message}", now),
-        )
-    return {"status": "sent"}
-
-
-@app.get("/notifications/{username}")
-def list_notifications(username: str):
-    with get_db_connection() as conn:
-        rows = conn.execute(
-            "SELECT id, kind, payload, created_at FROM notifications WHERE username = ? AND read_at IS NULL ORDER BY created_at DESC",
-            (username,),
-        ).fetchall()
-    return [{"id": r[0], "kind": r[1], "payload": r[2], "created_at": r[3]} for r in rows]
-
-
-@app.post("/notifications/read")
-def mark_notifications_read(payload: NotificationActionPayload):
-    if payload.notification_id is not None:
-        with get_db_connection() as conn:
-            conn.execute("UPDATE notifications SET read_at = ? WHERE username = ? AND id = ?", (int(time.time()), payload.username, payload.notification_id))
-    else:
-        with get_db_connection() as conn:
-            conn.execute("UPDATE notifications SET read_at = ? WHERE username = ?", (int(time.time()), payload.username))
-    return {"status": "ok"}
-
-
-@app.post("/users/register")
-def register_user(user: UserRegistration):
-    add_user(user.username)
-    return {"status": "ok", "username": user.username}
-
-
-@app.post("/friends/request")
-def request_friend(request: FriendRequestPayload):
-    add_user(request.requester)
-    add_user(request.target)
-    if request.requester == request.target:
-        raise HTTPException(status_code=400, detail="Cannot friend yourself")
-    if friend_exists(request.requester, request.target):
-        raise HTTPException(status_code=400, detail="Already friends")
-
-    now = int(time.time())
-    with get_db_connection() as conn:
-        conn.execute(
-            "INSERT OR REPLACE INTO friend_requests (requester, target, message, status, created_at) VALUES (?, ?, ?, ?, ?)",
-            (request.requester, request.target, request.message or "", "pending", now)
-        )
-    add_notification(request.target, "friend_request", f"{request.requester} sent you a friend request")
-
-    return {"status": "pending"}
-
-
-@app.post("/friends/accept")
-def accept_friend(request: FriendRequestPayload):
-    add_user(request.requester)
-    add_user(request.target)
-    with get_db_connection() as conn:
-        row = conn.execute(
-            "SELECT status FROM friend_requests WHERE requester = ? AND target = ?",
-            (request.requester, request.target)
-        ).fetchone()
-        if not row or row[0] != "pending":
-            raise HTTPException(status_code=404, detail="Friend request not found")
-        conn.execute(
-            "UPDATE friend_requests SET status = ? WHERE requester = ? AND target = ?",
-            ("accepted", request.requester, request.target)
-        )
-
-    create_friendship(request.requester, request.target)
-    return {"status": "accepted"}
-
-
-@app.post("/friends/reject")
-def reject_friend(request: FriendRequestPayload):
-    # Mark friend request as rejected or remove it
-    with get_db_connection() as conn:
-        row = conn.execute(
-            "SELECT status FROM friend_requests WHERE requester = ? AND target = ?",
-            (request.requester, request.target)
-        ).fetchone()
-        if not row or row[0] != "pending":
-            raise HTTPException(status_code=404, detail="Friend request not found")
-        conn.execute(
-            "UPDATE friend_requests SET status = ? WHERE requester = ? AND target = ?",
-            ("rejected", request.requester, request.target)
-        )
-    return {"status": "rejected"}
-
-
-@app.get("/friends/requests/{username}")
-def list_pending_requests(username: str):
-    with get_db_connection() as conn:
-        rows = conn.execute(
-            "SELECT requester, message, created_at FROM friend_requests WHERE target = ? AND status = 'pending' ORDER BY created_at DESC",
-            (username,)
-        ).fetchall()
-    return [{"requester": r[0], "message": r[1], "created_at": r[2]} for r in rows]
-
-
-@app.post("/friends/remove")
-def remove_friend(request: FriendActionPayload):
-    if request.user == request.friend:
-        raise HTTPException(status_code=400, detail="Cannot remove yourself")
-    remove_friendship(request.user, request.friend)
-    return {"status": "removed"}
-
-
-@app.get("/friends/{username}")
-def list_friends(username: str):
-    with get_db_connection() as conn:
-        rows = conn.execute(
-            "SELECT user_b FROM friendships WHERE user_a = ?",
-            (username,)
-        ).fetchall()
-    return [{"friend": row[0]} for row in rows]
-
-
-@app.post("/hosts/register")
-def register_host(host: HostRegistration):
-    add_user(host.owner)
-    now = int(time.time())
-    with get_db_connection() as conn:
-        conn.execute(
-            "INSERT INTO hosts (owner, host_name, external_ip, port, description, updated_at) VALUES (?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(owner) DO UPDATE SET host_name = excluded.host_name, external_ip = excluded.external_ip, port = excluded.port, description = excluded.description, updated_at = excluded.updated_at",
-            (host.owner, host.host_name, host.external_ip, host.port, host.description, now)
-        )
-
-    return {"status": "ok", "owner": host.owner, "host_name": host.host_name}
-
-
-class HostUnregisterPayload(BaseModel):
-    owner: str
-
-
-@app.post("/hosts/unregister")
-def unregister_host(host: HostUnregisterPayload):
-    session_id = None
-    with get_db_connection() as conn:
-        row = conn.execute("SELECT session_id FROM hosts WHERE owner = ?", (host.owner,)).fetchone()
-        if row:
-            session_id = row[0]
-        conn.execute(
-            "DELETE FROM hosts WHERE owner = ?",
-            (host.owner,)
-        )
-    if session_id in multiplayer_sessions:
-        multiplayer_sessions[session_id].running = False
-        multiplayer_sessions.pop(session_id, None)
-    return {"status": "ok", "owner": host.owner}
-
-
-@app.get("/hosts/list")
-def list_hosts():
-    with get_db_connection() as conn:
-        rows = conn.execute(
-            "SELECT owner, host_name, external_ip, port, description, updated_at, session_id FROM hosts ORDER BY updated_at DESC"
-        ).fetchall()
-    return [
-        {
-            "owner": row[0],
-            "host_name": row[1],
-            "external_ip": row[2],
-            "port": row[3],
-            "description": row[4],
-            "updated_at": row[5],
-            "session_id": row[6],
-        }
-        for row in rows
-    ]
-
-
-@app.get("/hosts/friends/{username}")
-def list_friend_hosts(username: str):
-    with get_db_connection() as conn:
-        friend_rows = conn.execute(
-            "SELECT user_b FROM friendships WHERE user_a = ?",
-            (username,)
-        ).fetchall()
-        friends = [row[0] for row in friend_rows]
-        if not friends:
-            return []
-        placeholders = ",".join(["?"] * len(friends))
-        rows = conn.execute(
-            f"SELECT owner, host_name, external_ip, port, description, updated_at, session_id FROM hosts WHERE owner IN ({placeholders}) ORDER BY updated_at DESC",
-            friends
-        ).fetchall()
-    return [
-        {
-            "owner": row[0],
-            "host_name": row[1],
-            "external_ip": row[2],
-            "port": row[3],
-            "description": row[4],
-            "updated_at": row[5],
-            "session_id": row[6],
-        }
-        for row in rows
-    ]
+@app.get("/health")
+def health():
+    return {"status": "ok", "sessions": len(multiplayer_sessions)}

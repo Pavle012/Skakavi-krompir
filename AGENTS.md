@@ -2,29 +2,40 @@
 
 ## Project snapshot
 
-- This repository is a Python game project called Skakavi Krompir. See [README.md](README.md) for the high-level overview and release notes.
-- The primary game implementation is the Pygame version under [original](original); it is the mainline build and the code most likely to contain the authoritative gameplay logic.
-- [main.py](main.py) is a launcher for the separate Kivy variant, which is experimental and partially unfinished; treat it as secondary unless a task specifically mentions Kivy.
-- Shared utilities live in [shared](shared), and packaging is driven by [build.sh](build.sh) and Nuitka; asset files are bundled from [assets](assets).
+- Skakavi Krompir 3: a Pygame-ce Flappy Bird-like game. See [README.md](README.md) for the overview.
+- Client code is in [game](game); entry point [game/main.py](game/main.py) (the Nuitka build target). The root
+  [main.py](main.py) is a launcher that creates `.venv` and installs `requirements.txt` when run from source.
+- [game/sim.py](game/sim.py) is the **authoritative gameplay simulation**: pure Python, fixed 60 Hz steps,
+  deterministic from a seed + jump inputs. Both the client and [server.py](server.py) use it (the server
+  re-simulates submitted replays to verify scores). It must not import pygame, use the global `random`, or
+  depend on wall-clock time.
+- Shared utilities are in [shared](shared); [server.py](server.py) is the FastAPI online service.
+- The Kivy port, modding API and Flatpak packaging were removed in v3 (Kivy lives on at git tag `kivy-archive`).
 
 ## Working conventions
 
-- Prefer the mainline logic in [original](original) for gameplay fixes and new features unless the task explicitly targets the experimental Kivy version in [kivy_game](kivy_game).
-- Keep shared logic in [shared](shared) when it is used by both builds, especially updater-related behavior.
-- Preserve exact matching semantics for release assets and updater behavior; a loose substring comparison can select the wrong asset. See [shared/updater.py](shared/updater.py) and [tests/test_updater_asset_filter.py](tests/test_updater_asset_filter.py).
-- Do not modify generated build output or release artifacts unless the task specifically requires it.
+- Gameplay changes go in `game/sim.py` (and must keep `tests/test_sim.py` green); drawing goes in
+  `game/render.py`; screens in `game/menus.py`; the loop and orchestration in `game/app.py`.
+- Visual-only randomness uses its own `random.Random`, never the simulation's RNG.
+- User-visible text goes through `t("key")` ([game/i18n.py](game/i18n.py)); add keys to **both**
+  `game/lang/en.py` and `game/lang/sr.py` (`tests/test_i18n.py` enforces this).
+- Settings are typed and validated in [game/settings.py](game/settings.py); add new ones to `SCHEMA`.
+- Preserve exact matching semantics for release assets and updater behavior; see
+  [shared/updater.py](shared/updater.py) and [tests/test_updater_asset_filter.py](tests/test_updater_asset_filter.py).
+  Release asset names are part of the updater contract.
+- Do not modify generated build output or release artifacts unless the task requires it.
 
 ## Commands
 
-- Run the repository tests that do not require the full desktop runtime: `python3 -m unittest discover -s tests -p 'test_*.py' -q`
-- If the Kivy app itself is needed, first install the runtime deps from [README.md](README.md) and the bootstrap flow in [build.sh](build.sh): `pip install pygame nuitka requests Pillow customtkinter`
+- Install everything for development: `pip install -r requirements-dev.txt`
+- Tests: `SDL_VIDEODRIVER=dummy python -m unittest discover -s tests -p 'test_*.py' -q`
+- Lint / types: `ruff check .` and `mypy`
+- Run the game from source: `python3 main.py`
+- Run the online service: `uvicorn server:app` (from the repo root)
 - Build the packaged binary: `./build.sh`
-- Launch locally: `python3 main.py`
 
 ## Useful files
 
-- [README.md](README.md)
-- [build.sh](build.sh)
-- [main.py](main.py)
-- [shared/updater.py](shared/updater.py)
-- [tests/test_updater_asset_filter.py](tests/test_updater_asset_filter.py)
+- [game/sim.py](game/sim.py), [game/app.py](game/app.py), [server.py](server.py)
+- [game/settings.py](game/settings.py), [game/i18n.py](game/i18n.py)
+- [.github/workflows/ci.yml](.github/workflows/ci.yml)
