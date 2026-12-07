@@ -110,6 +110,7 @@ def draw_text_input(title, prompt, default="", password=False, max_len=64, hint=
     elapsed = 0.0
 
     while True:
+        screen = display.canvas()
         elapsed += clock.get_time()
         screen.blit(background, (0, 0))
         dim_overlay(screen)
@@ -208,6 +209,7 @@ def draw_scrollable_list(title, rows, columns, action_buttons_per_row=None, clos
     scroll_offset = 0
 
     while True:
+        screen = display.canvas()
         dt = clock.get_time() / 1000
         mouse = display.mouse_pos()
         screen.blit(background, (0, 0))
@@ -369,6 +371,7 @@ def draw_settings_screen(settings_defs, current_values):
         return str(val)
 
     while True:
+        screen = display.canvas()
         mouse = display.mouse_pos()
         screen.blit(background, (0, 0))
         dim_overlay(screen)

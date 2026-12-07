@@ -32,8 +32,12 @@ Options: `--data-dir PATH` keeps settings, scores and replays in a custom folder
 ## What's new in version 3
 
 - **Fixed-timestep simulation** (`game/sim.py`): physics runs at 60 Hz regardless of frame rate; rendering is
-  interpolated, so high-refresh monitors are smooth. The logical playfield is 800x600 and scales to any window
-  size or fullscreen (F11 / Alt+Enter).
+  interpolated, so high-refresh monitors are smooth.
+- **Native-resolution rendering, like before v3**: the game is drawn at the window's real size, so a bigger window
+  shows more of the course ahead instead of stretching a small picture. *Settings > Render scale* zooms everything:
+  `1x` is pixel-for-pixel, then `1.5x`, `2x`, ... up to `4x` in 0.5 steps (the window resizes to match), or
+  *Fit window* for the old stretch-to-fit behaviour. The playfield is always 600 px tall (extra height shows
+  out-of-bounds bands) and the view is capped at 1600x1200, so nobody gets a big vision advantage.
 - **Verified leaderboard**: the game submits your *inputs*; the server re-simulates them and records the score it
   computes itself. Leaderboards exist per mode and difficulty, plus a **Daily Challenge** with a shared seed.
 - **Replays & ghosts**: watch any saved replay (pause, speed, seek) or *Race* a ghost of it. The daily challenge
@@ -53,7 +57,7 @@ Options: `--data-dir PATH` keeps settings, scores and replays in a custom folder
 
 ### Fair play
 
-Physics (speed, jump, gravity ramp) are fixed in code and cannot be changed in the settings or the settings file,
+Physics (speed 4, jump 10, plus the gravity and speed ramp of each difficulty) are fixed in code and cannot be changed in the settings or the settings file,
 so every score is comparable. Only the **difficulty** and the **mode** (Classic / Time Attack) are choices, and each
 combination has its own leaderboard. The server re-simulates every submitted run and ignores any physics a client
 claims.

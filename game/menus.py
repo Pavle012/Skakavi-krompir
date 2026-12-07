@@ -48,6 +48,8 @@ def run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=Non
     w, h = screen.get_size()
 
     while True:
+        screen = display.canvas()
+        w, h = screen.get_size()
         dt = clock.get_time() / 1000
         elapsed += dt
         if per_frame:
@@ -235,6 +237,7 @@ def show_chat_screen(app) -> None:
 
     try:
         while True:
+            screen = display.canvas()
             elapsed += clock.get_time()
             mouse = display.mouse_pos()
             screen.blit(background, (0, 0))

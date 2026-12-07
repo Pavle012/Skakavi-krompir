@@ -54,7 +54,6 @@ class RunSetup:
 class App:
     def __init__(self):
         self.name = "Unnamed"
-        self.screen: Optional[pygame.Surface] = None
         self.clock = pygame.time.Clock()
         self.discord = DiscordPresence(enabled=False)
         self.controls: Optional[controls.Controls] = None
@@ -102,10 +101,15 @@ class App:
         else:
             self.name = namecheck.getname()
         self.achievements = achievements.AchievementManager()
-        self.menu_bg = fx.MenuBackground(self.potato)
+
+    @property
+    def screen(self) -> pygame.Surface:
+        """The current canvas (it is reallocated when the window size changes, so never cache it)."""
+        return display.canvas()
 
     def _create_display(self) -> None:
-        self.screen = display.init(fullscreen=bool(settings.get("fullscreen")))
+        s = settings.load()
+        display.init(fullscreen=bool(s["fullscreen"]), scale=float(s["ui_scale"]))
 
     def _load_potato(self) -> None:
         image = pygame.image.load(dependencies.get_potato_path()).convert_alpha()
@@ -152,11 +156,9 @@ class App:
         self.controls.refresh()
         self._apply_volume()
         self._load_potato()
-        self.menu_bg = fx.MenuBackground(self.potato)
-        want_full = bool(s["fullscreen"])
-        is_full = bool(display.canvas().get_flags() & pygame.FULLSCREEN)
-        if want_full != is_full:
-            pygame.display.toggle_fullscreen()
+        self.menu_bg = None  # rebuilt for the current canvas size
+        display.set_scale(float(s["ui_scale"]))
+        display.set_fullscreen(bool(s["fullscreen"]))
 
     def toggle_fullscreen(self) -> None:
         settings.set_value("fullscreen", display.toggle_fullscreen())
@@ -272,6 +274,9 @@ class App:
         self.dump_status("Menu", 0, "menu")
 
         def background(surface, dt):
+            size = surface.get_size()
+            if self.menu_bg is None or (self.menu_bg.w, self.menu_bg.h) != size:
+                self.menu_bg = fx.MenuBackground(self.potato, *size)
             self.menu_bg.update(dt)
             self.menu_bg.draw(surface)
 
@@ -387,13 +392,14 @@ class App:
                 for event in display.events():
                     if event.type == pygame.QUIT:
                         return False
-                self.screen.blit(frozen, (0, 0))
-                pygame_ui.dim_overlay(self.screen, 90)
+                cv = display.canvas()
+                cv.blit(frozen, (0, 0))
+                pygame_ui.dim_overlay(cv, 90)
                 scale = 1.6 - 0.6 * fx.ease_out_cubic(elapsed / 0.4)
                 surf = pygame_ui.font(120).render(str(number), True, (255, 255, 255))
                 surf = pygame.transform.smoothscale(surf, (int(surf.get_width() * scale), int(surf.get_height() * scale)))
                 surf.set_alpha(int(255 * (1 - fx.clamp01((elapsed - 0.5) / 0.25))))
-                pygame_ui.blit_center(self.screen, surf, (sim.WIDTH // 2, sim.HEIGHT // 2))
+                pygame_ui.blit_center(cv, surf, cv.get_rect().center)
                 display.present()
                 self.clock.tick(60)
         return True
@@ -507,6 +513,17 @@ class App:
             text = t("hud.best", pb=personal_best)
             return text + (f"  |  {t('hud.wr', wr=wr)}" if wr is not None else "")
 
+        def draw_scene(view: render.View) -> None:
+            field = display.field_surface()
+            render.draw_world(field, view)
+            if tumble:
+                img = self.sprites.get(tumble.angle)
+                field.blit(img, img.get_rect(center=tumble.center))
+            if celebration:
+                celebration.width = field.get_width()
+                celebration.draw(field)
+            display.compose(field)
+
         def build_view(alpha: float) -> render.View:
             remotes = []
             if mp and self.mp_client:
@@ -592,9 +609,10 @@ class App:
                 if event.type == pygame.QUIT:
                     return "exit"
                 if replay and event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                    bar_y = sim.HEIGHT - 50
-                    if bar_y - 6 <= event.pos[1] <= bar_y + 16 and 20 <= event.pos[0] <= sim.WIDTH - 20:
-                        fast_forward(int((event.pos[0] - 20) / (sim.WIDTH - 40) * replay_total))
+                    cv = display.canvas()
+                    bar_y = sim.HEIGHT - 50 + display.field_offset(cv.get_height())
+                    if bar_y - 6 <= event.pos[1] <= bar_y + 16 and 20 <= event.pos[0] <= cv.get_width() - 20:
+                        fast_forward(int((event.pos[0] - 20) / (cv.get_width() - 40) * replay_total))
                     continue
                 if replay and event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_p:
@@ -617,8 +635,8 @@ class App:
 
             if pause_requested:
                 build = build_view(1.0)
-                render.draw_world(self.screen, build)
-                frozen = self.screen.copy()
+                draw_scene(build)
+                frozen = display.canvas().copy()
                 self.discord.update(t("presence.paused"))
                 self.dump_status("Paused", run.points, "paused")
                 choice = self._pause_menu()
@@ -676,12 +694,7 @@ class App:
             texts[:] = [ft for ft in texts if ft.update(dt)]
 
             alpha = 1.0 if (dying or (replay and replay_paused)) else min(1.0, acc / sim.STEP)
-            render.draw_world(self.screen, build_view(alpha))
-            if tumble:
-                img = self.sprites.get(tumble.angle)
-                self.screen.blit(img, img.get_rect(center=tumble.center))
-            if celebration:
-                celebration.draw(self.screen)
+            draw_scene(build_view(alpha))
             display.present()
 
             finished = (tumble and tumble.finished) or (celebration and celebration.finished)

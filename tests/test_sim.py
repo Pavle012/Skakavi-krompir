@@ -83,8 +83,9 @@ class RulesTests(unittest.TestCase):
     def test_time_attack_ends_after_a_minute(self):
         cfg = sim.RunConfig.standard(11, game_mode="Time Attack")
         run = sim.Run(cfg, sim.DEFAULT_POWERUP_TYPES)
-        run.effects["invincibility"] = {"end": 1e9, "value": 0}
         while not run.dead and run.steps < 10000:
+            # keep a permanent shield (real pickups would otherwise replace it with a shorter one)
+            run.effects["invincibility"] = {"end": 1e9, "value": 0.0, "duration": 1e9, "id": "t", "color": [0, 0, 0]}
             run.step(run.y > 300 and run.vy > -2)
         self.assertEqual(run.dead_reason, "time")
         self.assertAlmostEqual(run.sim_time, sim.TIME_ATTACK_SECONDS, delta=0.05)
