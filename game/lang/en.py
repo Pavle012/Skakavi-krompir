@@ -69,7 +69,7 @@ STRINGS = {
     "settings.sec_audio": "Audio & Online", "settings.sec_assets": "Custom Assets", "settings.sec_danger": "Danger Zone",
     "settings.difficulty": "Difficulty", "settings.game_mode": "Game Mode",
 
-    "settings.max_fps": "Max FPS", "settings.fullscreen": "Fullscreen",
+    "settings.max_fps": "Max FPS", "settings.ui_scale": "Render scale", "settings.scale_fit": "Fit window", "settings.fullscreen": "Fullscreen",
     "settings.auto_pause": "Pause when window loses focus", "settings.language": "Language",
     "settings.key_jump": "Jump key", "settings.key_pause": "Pause key", "settings.press_key": "Press a key...",
     "settings.volume": "Volume", "settings.muted": "Muted", "settings.discord": "Discord Rich Presence (restart)",

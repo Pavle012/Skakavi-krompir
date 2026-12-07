@@ -2,38 +2,111 @@ import os
 import unittest
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
-from game import display
+from game import display, settings
 
 
-class LayoutTests(unittest.TestCase):
-    def test_native_size_has_no_bars(self):
-        self.assertEqual(display.compute_layout((800, 600)), (1.0, 0, 0, 800, 600))
+class PlanTests(unittest.TestCase):
+    def plan(self, window, setting):
+        return display.compute_plan(window, setting)
 
-    def test_any_size_scales_smoothly_not_in_integer_steps(self):
-        scale, ox, oy, w, h = display.compute_layout((1500, 1100))
-        self.assertAlmostEqual(scale, 1100 / 600)       # height is the limiting side: 1.83x, not 1x or 2x
-        self.assertEqual((w, h, oy), (1466, 1100, 0))
-        self.assertEqual(ox, (1500 - 1466) // 2)
+    def test_scale_one_is_pixel_for_pixel_like_before_v3(self):
+        p = self.plan((800, 600), 1.0)
+        self.assertEqual((p.canvas_w, p.canvas_h, p.scale, p.ox, p.oy), (800, 600, 1.0, 0, 0))
 
-    def test_letterboxing_is_centred(self):
-        scale, ox, oy, w, h = display.compute_layout((1600, 900))
-        self.assertEqual((scale, ox, oy, w, h), (1.5, 200, 0, 1200, 900))
-        scale, ox, oy, w, h = display.compute_layout((1000, 1000))
-        self.assertEqual((ox, oy, w, h), (0, 125, 1000, 750))
+    def test_bigger_window_shows_more_instead_of_stretching(self):
+        p = self.plan((1280, 720), 1.0)
+        self.assertEqual((p.canvas_w, p.canvas_h, p.scale), (1280, 720, 1.0))
+
+    def test_scale_two_makes_everything_twice_as_big(self):
+        p = self.plan((1600, 1200), 2.0)
+        self.assertEqual((p.canvas_w, p.canvas_h, p.scale), (800, 600, 2.0))
+        p = self.plan((1920, 1080), 1.5)
+        self.assertEqual((p.canvas_w, p.canvas_h, p.scale), (1280, 720, 1.5))
+
+    def test_half_step_scales_exist(self):
+        self.assertEqual(settings.SCALE_CHOICES, (0.0, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0))
+
+    def test_scale_never_makes_the_canvas_smaller_than_800x600(self):
+        p = self.plan((1280, 720), 2.0)  # 2x would leave 640x360: use the largest scale that still fits
+        self.assertGreaterEqual(p.canvas_w, 800)
+        self.assertGreaterEqual(p.canvas_h, 600)
+        self.assertAlmostEqual(p.scale, 1.2)
+        p = self.plan((400, 300), 1.0)
+        self.assertEqual((p.canvas_w, p.canvas_h, p.scale), (800, 600, 0.5))
+
+    def test_huge_windows_get_bars_instead_of_unbounded_lookahead(self):
+        p = self.plan((3840, 2160), 1.0)
+        self.assertEqual((p.canvas_w, p.canvas_h), display.MAX_CANVAS)
+        self.assertEqual((p.ox, p.oy), ((3840 - 1600) // 2, (2160 - 1200) // 2))
+
+    def test_fit_mode_keeps_the_old_stretch_behaviour(self):
+        p = self.plan((1600, 900), 0.0)
+        self.assertEqual((p.canvas_w, p.canvas_h, p.scale, p.ox, p.oy), (800, 600, 1.5, 200, 0))
+
+    def test_canvas_never_exceeds_the_window(self):
+        for window in ((801, 601), (1366, 768), (1920, 1080), (2560, 1440), (1000, 1000), (3440, 1440)):
+            for setting in settings.SCALE_CHOICES:
+                p = self.plan(window, setting)
+                self.assertLessEqual(p.out_w, window[0])
+                self.assertLessEqual(p.out_h, window[1])
+                self.assertGreaterEqual(p.ox, 0)
+                self.assertGreaterEqual(p.oy, 0)
 
     def test_mouse_mapping_round_trips(self):
-        for size in ((800, 600), (1600, 900), (1000, 1000), (500, 380), (3840, 2160)):
-            layout = display.compute_layout(size)
-            scale, ox, oy, _w, _h = layout
-            for logical in ((0, 0), (400, 300), (799, 599), (123, 456)):
-                window_pos = (ox + logical[0] * scale, oy + logical[1] * scale)
-                mapped = display.to_logical(window_pos, layout)
-                self.assertLessEqual(abs(mapped[0] - logical[0]), 1)
-                self.assertLessEqual(abs(mapped[1] - logical[1]), 1)
+        for window in ((800, 600), (1280, 720), (1600, 900), (3840, 2160)):
+            for setting in settings.SCALE_CHOICES:
+                p = self.plan(window, setting)
+                for logical in ((0, 0), (400, 300), (799, 599), (123, 456)):
+                    pos = (p.ox + logical[0] * p.scale, p.oy + logical[1] * p.scale)
+                    mapped = display.to_canvas(pos, p)
+                    self.assertLessEqual(abs(mapped[0] - logical[0]), 1)
+                    self.assertLessEqual(abs(mapped[1] - logical[1]), 1)
+
+    def test_playfield_is_centred_vertically(self):
+        self.assertEqual(display.field_offset(600), 0)
+        self.assertEqual(display.field_offset(720), 60)
+        self.assertEqual(display.field_offset(1200), 300)
 
     def test_degenerate_window_does_not_crash(self):
-        self.assertEqual(display.compute_layout((0, 0))[3:], (1, 1))
+        self.assertEqual(self.plan((0, 0), 1.0).canvas_w, 800)
+
+
+class RuntimeTests(unittest.TestCase):
+    """Drives the real window code on SDL's dummy driver."""
+
+    def setUp(self):
+        import pygame
+        pygame.init()
+        self.pygame = pygame
+        display.init(scale=1.0)
+
+    def test_resizing_the_window_reallocates_the_canvas_without_stretching(self):
+        before = display.version()
+        self.pygame.display.set_mode((1280, 720), self.pygame.RESIZABLE)
+        display.present()
+        self.assertEqual(display.canvas().get_size(), (1280, 720))
+        self.assertGreater(display.version(), before)
+        field = display.field_surface()
+        self.assertEqual(field.get_size(), (1280, 600))
+        display.compose(field)  # bands above/below the playfield must not crash
+
+    def test_changing_the_scale_resizes_the_window_and_keeps_native_pixels(self):
+        display.set_scale(2.0)
+        self.assertEqual(self.pygame.display.get_surface().get_size(), (1600, 1200))
+        self.assertEqual(display.canvas().get_size(), (800, 600))
+        display.set_scale(1.5)
+        self.assertEqual(self.pygame.display.get_surface().get_size(), (1200, 900))
+        display.set_scale(1.0)
+        self.assertEqual(self.pygame.display.get_surface().get_size(), (800, 600))
+
+    def test_fullscreen_round_trip_restores_the_window(self):
+        display.set_scale(1.5)
+        display.set_fullscreen(True)
+        self.assertTrue(display.is_fullscreen())
+        display.set_fullscreen(False)
+        self.assertEqual(self.pygame.display.get_surface().get_size(), (1200, 900))
 
 
 if __name__ == "__main__":

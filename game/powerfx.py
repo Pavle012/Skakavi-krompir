@@ -160,20 +160,22 @@ class _IconPop:
         self.x, self.y, self.age, self.life, self.surf = x, y, 0.0, life, surf
 
 
-_vignettes: dict[Color, pygame.Surface] = {}
+_vignettes: dict[tuple[Color, int, int], pygame.Surface] = {}
 
 
-def _vignette(color: Color) -> pygame.Surface:
-    """Edge-darkening overlay in ``color`` (built once per colour)."""
-    v = _vignettes.get(color)
+def _vignette(color: Color, size: tuple[int, int]) -> pygame.Surface:
+    """Edge-darkening overlay in ``color`` (built once per colour and size)."""
+    key = (color, size[0], size[1])
+    v = _vignettes.get(key)
     if v is None:
-        v = pygame.Surface((sim.WIDTH, sim.HEIGHT), pygame.SRCALPHA)
+        w, h = size
+        v = pygame.Surface(size, pygame.SRCALPHA)
         steps = 26
         for i in range(steps):
             alpha = int(125 * (1 - i / steps) ** 2.2)
             inset = i * 6
-            pygame.draw.rect(v, (*color, alpha), (inset, inset, sim.WIDTH - 2 * inset, sim.HEIGHT - 2 * inset), width=6)
-        _vignettes[color] = v
+            pygame.draw.rect(v, (*color, alpha), (inset, inset, w - 2 * inset, h - 2 * inset), width=6)
+        _vignettes[key] = v
     return v
 
 
@@ -194,7 +196,8 @@ class PowerupFX:
         self.shield_age = 0.0
         self.flash: Optional[tuple[Color, float]] = None  # color, remaining
         self._ripple_timer = 0.0
-        self._overlay = pygame.Surface((sim.WIDTH, sim.HEIGHT), pygame.SRCALPHA)
+        self.view_w = sim.WIDTH  # width of the drawing surface (updated by the draw calls)
+        self._overlay: Optional[pygame.Surface] = None
 
     # ----- events -----
     def reset(self) -> None:
@@ -275,7 +278,7 @@ class PowerupFX:
         # speed lines
         if targets["boost"] and not run.dead:
             while len(self.lines) < 16:
-                self.lines.append([sim.WIDTH + _rng.uniform(0, 200), _rng.uniform(0, sim.HEIGHT),
+                self.lines.append([self.view_w + _rng.uniform(0, 200), _rng.uniform(0, sim.HEIGHT),
                                    _rng.uniform(70, 190), _rng.uniform(1100, 1900), _rng.uniform(70, 150)])
         for ln in self.lines:
             ln[0] -= ln[3] * dt
@@ -284,7 +287,7 @@ class PowerupFX:
         # slow-motion bubbles + ripples
         if targets["slow"] and not run.dead:
             if len(self.bubbles) < 14 and _rng.random() < dt * 9:
-                self.bubbles.append([_rng.uniform(0, sim.WIDTH), sim.HEIGHT + 20, _rng.uniform(6, 20),
+                self.bubbles.append([_rng.uniform(0, self.view_w), sim.HEIGHT + 20, _rng.uniform(6, 20),
                                      _rng.uniform(18, 40), 0.0])
             self._ripple_timer += dt
             if self._ripple_timer > 0.9:
@@ -297,12 +300,20 @@ class PowerupFX:
         self.bubbles = [b for b in self.bubbles if b[1] > -30]
 
     # ----- drawing -----
+    def _scratch(self, screen: pygame.Surface) -> pygame.Surface:
+        """A cleared transparent overlay the size of ``screen`` (reused between calls)."""
+        self.view_w = screen.get_width()
+        if self._overlay is None or self._overlay.get_size() != screen.get_size():
+            self._overlay = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+        self._overlay.fill((0, 0, 0, 0))
+        return self._overlay
+
     def draw_back(self, screen: pygame.Surface, run: sim.Run) -> None:
         """Speed lines and slow-motion bubbles (behind the potato)."""
+        self.view_w = screen.get_width()
         if not self.lines and not self.bubbles:
             return
-        ov = self._overlay
-        ov.fill((0, 0, 0, 0))
+        ov = self._scratch(screen)
         for x, y, length, _speed, alpha in self.lines:
             a = int(alpha * max(self.levels["boost"], 0.25))
             pygame.draw.line(ov, (255, 235, 225, a), (x, y), (x + length, y), 2)
@@ -329,8 +340,7 @@ class PowerupFX:
 
     def draw_front(self, screen: pygame.Surface, run: sim.Run, center: tuple[float, float]) -> None:
         """Shield bubble, slow-motion clock ring, rings, sparks and icon pops."""
-        ov = self._overlay
-        ov.fill((0, 0, 0, 0))
+        ov = self._scratch(screen)
         drew = False
         if self.levels["shield"] > 0.02 and not run.dead:
             eff = run.effects.get("invincibility")
@@ -428,16 +438,16 @@ class PowerupFX:
         for key in ("boost", "slow", "shield"):
             level = self.levels[key]
             if level > 0.02:
-                vig = _vignette(self.TREND_COLORS[key])
+                vig = _vignette(self.TREND_COLORS[key], screen.get_size())
                 vig.set_alpha(int(255 * level * (0.45 if key == "shield" else 1.0)))
                 screen.blit(vig, (0, 0))
         if self.levels["slow"] > 0.02:
-            wash = pygame.Surface((sim.WIDTH, sim.HEIGHT), pygame.SRCALPHA)
+            wash = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
             wash.fill((90, 130, 255, int(34 * self.levels["slow"])))
             screen.blit(wash, (0, 0))
         if self.flash:
             color, left = self.flash
-            flash = pygame.Surface((sim.WIDTH, sim.HEIGHT), pygame.SRCALPHA)
+            flash = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
             flash.fill((*color, int(90 * min(1.0, left / 0.25))))
             screen.blit(flash, (0, 0))
 

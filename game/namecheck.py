@@ -69,6 +69,7 @@ def getname() -> str:
         return name
 
     while True:
+        screen = display.canvas()
         elapsed += clock.get_time()
         sw, sh = screen.get_size()
         box = pygame.Rect(0, 0, min(560, sw - 40), 440 if online else 390)
@@ -86,29 +87,29 @@ def getname() -> str:
             screen.blit(pygame_ui.font(22).render(t("name.password"), True, (190, 190, 215)), (box.x + 24, box.y + 176))
             y = box.y + 270
 
-        def field_box(rect, value, active, masked=False, now=elapsed):
-            draw(screen, (50, 50, 72), rect, radius=8, border=2, border_color=(170, 170, 255) if active else (130, 130, 210))
+        def field_box(rect, value, active, masked=False, now=elapsed, surface=screen):
+            draw(surface, (50, 50, 72), rect, radius=8, border=2, border_color=(170, 170, 255) if active else (130, 130, 210))
             shown = "*" * len(value) if masked else value
             surf = pygame_ui.font(26).render(shown, True, (255, 255, 255))
             i = 0
             while surf.get_width() > rect.w - 20 and i < len(shown):
                 i += 1
                 surf = pygame_ui.font(26).render(shown[i:], True, (255, 255, 255))
-            screen.blit(surf, (rect.x + 10, rect.y + (rect.h - surf.get_height()) // 2))
+            surface.blit(surf, (rect.x + 10, rect.y + (rect.h - surf.get_height()) // 2))
             if active and (int(now) // 500) % 2 == 0:
                 cx = rect.x + 11 + surf.get_width()
-                pygame.draw.line(screen, (255, 255, 255), (cx, rect.y + 6), (cx, rect.bottom - 6), 2)
+                pygame.draw.line(surface, (255, 255, 255), (cx, rect.y + 6), (cx, rect.bottom - 6), 2)
 
         field_box(name_rect, text, field == "name")
         if online:
             field_box(pass_rect, password, field == "password", masked=True)
 
-        def checkbox(rect, label, checked):
-            draw(screen, (55, 55, 80), rect, radius=5, border=2, border_color=(180, 180, 200))
+        def checkbox(rect, label, checked, surface=screen):
+            draw(surface, (55, 55, 80), rect, radius=5, border=2, border_color=(180, 180, 200))
             if checked:
-                pygame.draw.rect(screen, (100, 220, 130), rect.inflate(-6, -6), border_radius=3)
+                pygame.draw.rect(surface, (100, 220, 130), rect.inflate(-6, -6), border_radius=3)
             lbl = pygame_ui.font(16).render(label, True, (210, 210, 220))
-            screen.blit(lbl, (rect.right + 10, rect.y + (rect.h - lbl.get_height()) // 2))
+            surface.blit(lbl, (rect.right + 10, rect.y + (rect.h - lbl.get_height()) // 2))
 
         online_rect = pygame.Rect(box.x + 24, y, 22, 22)
         remember_rect = pygame.Rect(box.x + 24, y + 34, 22, 22)

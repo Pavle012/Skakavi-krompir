@@ -47,8 +47,8 @@ HIT_B = 24.0
 GAME_MODES = ("Classic", "Time Attack")
 
 # Physics are fixed for everyone (nothing here is configurable, so scores are comparable).
-BASE_SPEED = 2.0          # px per step before the difficulty offset
-JUMP_VELOCITY = 12.0
+BASE_SPEED = 4.0          # px per step before the difficulty offset
+JUMP_VELOCITY = 10.0
 SPEED_INCREASE = 3.0      # speed ramp strength (per 10 points)
 
 DEFAULT_POWERUP_TYPES: list[dict[str, Any]] = [
@@ -331,7 +331,7 @@ class Run:
         self.vy = 0.0
         self.scroll = START_SCROLL
         self.speed = BASE_SPEED + self.preset.speed_delta
-        self.speed_cap = max(self.speed, self.speed * 2.5)
+        self.speed_cap = self.speed * 2.0
         self.speed_step = SPEED_INCREASE * 0.1 * self.preset.ramp
         self.ramp_level = 0
 
@@ -494,18 +494,19 @@ class Run:
         return False
 
     # ----- rendering helpers -----
-    def visible_pipes(self) -> Iterable[Pipe]:
+    def visible_pipes(self, view_width: float = WIDTH) -> Iterable[Pipe]:
+        self.world.ensure(-self.scroll + view_width + 200)  # generation order never depends on look-ahead
         for pipe in self.world.pipes:
             sx = pipe.x + self.scroll
-            if sx > WIDTH + 100:
+            if sx > view_width + 100:
                 break
             if sx + PIPE_W >= -100:
                 yield pipe
 
-    def visible_pickups(self) -> Iterable[Pickup]:
+    def visible_pickups(self, view_width: float = WIDTH) -> Iterable[Pickup]:
         for p in self.world.pickups:
             sx = p.x + self.scroll
-            if sx > WIDTH + 100:
+            if sx > view_width + 100:
                 break
             if not p.taken and sx + PICKUP_SIZE >= -50:
                 yield p

@@ -15,6 +15,7 @@ FILENAME = "settings.json"
 LEGACY_FILENAME = "settings.txt"
 
 LANGUAGES = ("en", "sr")
+SCALE_CHOICES = (0.0, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0)  # render scale; 0.0 = fit window
 MAX_NAME_LEN = 24
 
 # key -> (type, default, min, max, choices)
@@ -26,6 +27,7 @@ SCHEMA: dict[str, tuple] = {
     "game_mode": (str, "Classic", None, None, sim.GAME_MODES),
     "max_fps": (int, 60, 10, 240, None),
     "fullscreen": (bool, False, None, None, None),
+    "ui_scale": (float, 1.0, 0.0, 4.0, SCALE_CHOICES),
     "auto_pause": (bool, True, None, None, None),
     "volume": (float, 0.5, 0.0, 1.0, None),
     "muted": (bool, False, None, None, None),

@@ -94,16 +94,17 @@ class View:
 
 def draw_world(screen: pygame.Surface, v: View) -> None:
     run = v.run
+    width = screen.get_width()
     screen.fill(SKY)
     scroll = run.prev_scroll + (run.scroll - run.prev_scroll) * v.alpha
     y = run.prev_y + (run.y - run.prev_y) * v.alpha
 
-    for pipe in run.visible_pipes():
+    for pipe in run.visible_pipes(width):
         x = int(pipe.x + scroll)
         pygame.draw.rect(screen, v.pipe_color, (x, 0, sim.PIPE_W, int(pipe.top_bottom)))
         pygame.draw.rect(screen, v.pipe_color, (x, int(pipe.bottom_top), sim.PIPE_W, sim.HEIGHT - int(pipe.bottom_top)))
 
-    for p in run.visible_pickups():
+    for p in run.visible_pickups(width):
         powerfx.draw_pickup(screen, p.x + scroll, p.y, p.type_data, v.time)
 
     if v.powerfx is not None:
@@ -115,7 +116,7 @@ def draw_world(screen: pygame.Surface, v: View) -> None:
     if v.ghost is not None and not v.ghost.dead:
         g = v.ghost
         gx = sim.PLAYER_X + 39 + (scroll - g.scroll)
-        if -80 < gx < sim.WIDTH + 80:
+        if -80 < gx < width + 80:
             img = v.sprites.get(g.angle, 110)
             screen.blit(img, img.get_rect(center=(gx, g.y + 29)))
             label = fonts.font(16).render(v.ghost_label, True, WHITE)
@@ -144,20 +145,21 @@ def draw_world(screen: pygame.Surface, v: View) -> None:
 
 def _draw_hud(screen: pygame.Surface, v: View) -> None:
     run = v.run
+    width = screen.get_width()
     points = fonts.font(36).render(t("hud.points", points=run.points), True, WHITE)
-    screen.blit(points, (sim.WIDTH - points.get_width() - 10, 10))
+    screen.blit(points, (width - points.get_width() - 10, 10))
     screen.blit(fonts.font(18).render(v.mode_label, True, WHITE), (10, 10))
 
     if run.cfg.game_mode == "Time Attack":
         color = (255, 100, 100) if run.time_left < 10 else WHITE
         timer = fonts.font(36).render(t("hud.time", seconds=int(run.time_left)), True, color)
-        screen.blit(timer, (sim.WIDTH // 2 - timer.get_width() // 2, 10))
+        screen.blit(timer, (width // 2 - timer.get_width() // 2, 10))
 
     powerfx.draw_effect_hud(screen, run, v.time, lambda kind: t(_EFFECT_LABELS.get(kind, "effect.shield_name")))
 
     if v.record_banner:
         banner = fonts.font(20).render(v.record_banner, True, (255, 230, 120))
-        screen.blit(banner, (sim.WIDTH // 2 - banner.get_width() // 2, sim.HEIGHT - 34))
+        screen.blit(banner, (width // 2 - banner.get_width() // 2, sim.HEIGHT - 34))
 
     info = v.replay_info
     if info:
@@ -165,7 +167,7 @@ def _draw_hud(screen: pygame.Surface, v: View) -> None:
         status = t("replay.paused") if info["paused"] else t("replay.playing")
         screen.blit(font.render(t("replay.status", status=status, speed=info["speed"]), True, (255, 255, 0)),
                     (10, sim.HEIGHT - 30))
-        bar = pygame.Rect(20, sim.HEIGHT - 50, sim.WIDTH - 40, 10)
+        bar = pygame.Rect(20, sim.HEIGHT - 50, width - 40, 10)
         pygame.draw.rect(screen, (100, 100, 100), bar, border_radius=5)
         total = max(1, info["total"])
         progress = min(1.0, info["frame"] / total)
@@ -173,8 +175,8 @@ def _draw_hud(screen: pygame.Surface, v: View) -> None:
         for frame in info["markers"]:
             pygame.draw.circle(screen, WHITE, (int(bar.x + frame / total * bar.w), bar.y + 5), 2)
         help_text = font.render(t("replay.help"), True, WHITE)
-        screen.blit(help_text, (sim.WIDTH - help_text.get_width() - 10, sim.HEIGHT - 30))
+        screen.blit(help_text, (width - help_text.get_width() - 10, sim.HEIGHT - 30))
     elif v.hint:
         hint = fonts.font(18).render(v.hint, True, (255, 255, 255))
         hint.set_alpha(190)
-        screen.blit(hint, (sim.WIDTH // 2 - hint.get_width() // 2, sim.HEIGHT - 30))
+        screen.blit(hint, (width // 2 - hint.get_width() // 2, sim.HEIGHT - 30))

@@ -236,6 +236,7 @@ class RecordCelebration:
         self.max_bursts = 7 if kind == WORLD_RECORD else 4
         self._flash_sent = False
         self.finished = False
+        self.width = sim.WIDTH  # playfield width; the app sets it to the real drawing width
 
     # ---- colours ----
     def _theme(self, phase: float = 0.0):
@@ -268,7 +269,7 @@ class RecordCelebration:
         if self.t >= 0.35 and self.bursts_done < self.max_bursts and self.t >= self.next_burst:
             self.bursts_done += 1
             self.next_burst = self.t + (0.2 if self.kind == WORLD_RECORD else 0.3)
-            bx = _rng.uniform(120, sim.WIDTH - 120)
+            bx = _rng.uniform(120, self.width - 120)
             by = _rng.uniform(90, 330)
             self.rings.append((self.t, bx, by))
             self._burst(bx, by, 34 if self.kind == WORLD_RECORD else 24, fireworks=True)
@@ -291,7 +292,7 @@ class RecordCelebration:
             return ox, oy, 0.0, 255
         t = self.t - 0.3
         rise = ease_out_cubic(t / 1.5)
-        x = lerp(ox, sim.WIDTH / 2, ease_in_out(t / 1.0))
+        x = lerp(ox, self.width / 2, ease_in_out(t / 1.0))
         y = lerp(oy, sim.HEIGHT * 0.36, rise) + math.sin(t * 5) * 6
         angle = t * 540.0 * (1.0 - 0.6 * clamp01(t / 2.0))
         fade = clamp01((self.t - (self.DURATION - 0.5)) / 0.5)

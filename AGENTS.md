@@ -16,6 +16,9 @@
 
 - Gameplay changes go in `game/sim.py` (and must keep `tests/test_sim.py` green); drawing goes in
   `game/render.py`; screens in `game/menus.py`; the loop and orchestration in `game/app.py`.
+- All window/canvas/mouse handling goes through [game/display.py](game/display.py) (`display.events()`,
+  `display.mouse_pos()`, `display.canvas()`, `display.present()`); never call `pygame.event.get()` or
+  `pygame.display.flip()` directly. The canvas is reallocated when the window resizes, so re-fetch it every frame.
 - Visual-only randomness uses its own `random.Random`, never the simulation's RNG.
 - User-visible text goes through `t("key")` ([game/i18n.py](game/i18n.py)); add keys to **both**
   `game/lang/en.py` and `game/lang/sr.py` (`tests/test_i18n.py` enforces this).
