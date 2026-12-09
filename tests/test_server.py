@@ -138,6 +138,23 @@ class ServerTests(unittest.TestCase):
         board = self.client.get("/leaderboard", params={"day": today}).json()
         self.assertEqual([e["player"] for e in board], ["d1"])
 
+    def test_rules_mismatch_is_rejected_loudly_instead_of_scoring_zero(self):
+        body, run = self.submission("vplayer", points=6)
+        health = self.client.get("/health").json()
+        self.assertEqual(health["sim_version"], self.server.SIM_VERSION)
+        body["sim_version"] = "deadbeef00"                      # a client with different rules
+        r = self.client.post("/scores/submit", json=body)
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(r.json()["detail"]["server_version"], self.server.SIM_VERSION)
+        self.assertEqual(self.client.get("/leaderboard").json(), [])
+        body["sim_version"] = self.server.SIM_VERSION            # matching rules are accepted
+        ok = self.client.post("/scores/submit", json=body)
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.json()["score"], run.points)
+        self.assertEqual(ok.json()["sim_version"], self.server.SIM_VERSION)
+        body.pop("sim_version")                                  # older clients that send none still work
+        self.assertEqual(self.client.post("/scores/submit", json=body).status_code, 200)
+
     def test_legacy_submit_endpoint_is_gone(self):
         self.assertEqual(self.client.post("/submit", json={"player": "x", "score": 999, "secret": "GhrMYxwtogB8"}).status_code, 410)
 

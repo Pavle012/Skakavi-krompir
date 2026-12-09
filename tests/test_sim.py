@@ -123,6 +123,20 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(sim.daily_seed("2026-12-05"), sim.daily_seed("2026-12-05"))
         self.assertNotEqual(sim.daily_seed("2026-12-05"), sim.daily_seed("2026-12-06"))
 
+    def test_sim_version_tracks_the_rules(self):
+        base = sim.sim_version()
+        self.assertEqual(base, sim.sim_version())
+        self.assertEqual(len(base), 10)
+        original = sim.JUMP_VELOCITY
+        try:
+            sim.JUMP_VELOCITY = original + 1
+            self.assertNotEqual(sim.sim_version(), base)  # a server with other physics must be detectable
+        finally:
+            sim.JUMP_VELOCITY = original
+        custom = [dict(p) for p in sim.DEFAULT_POWERUP_TYPES]
+        custom[0]["value"] = 999
+        self.assertNotEqual(sim.sim_version(custom), base)
+
     def test_pipe_colour_is_deterministic(self):
         self.assertEqual(sim.pipe_color(99), sim.pipe_color(99))
 

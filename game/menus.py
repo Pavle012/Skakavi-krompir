@@ -25,10 +25,20 @@ def button(label: str, colors, action):
 # ---------------------------------------------------------------------------
 # Overlay runner
 # ---------------------------------------------------------------------------
-def run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=None, on_enter=None,
+def run_overlay(*args, **kwargs):
+    """Blocking menu (see :func:`_run_overlay`); holding an arrow key repeats while it is open."""
+    with pygame_ui.key_repeat():
+        return _run_overlay(*args, **kwargs)
+
+
+def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=None, on_enter=None,
                 per_frame: Optional[Callable] = None, background: Optional[Callable] = None,
-                dim: int = 150, wave_title: bool = False, footer_left: str = "", footer_right: str = ""):
+                dim: int = 150, wave_title: bool = False, footer_left: str = "", footer_right: str = "",
+                footer_center: "str | Callable" = "", default_focus: int = 0):
     """Blocking menu. Returns the first truthy value produced by a button/callback.
+
+    Keyboard: Up/Down (or Left/Right, Tab, Home/End) move the highlighted button, Enter activates it, Escape
+    runs ``on_esc``. The mouse moves the highlight too, so both inputs always agree on what Enter will do.
 
     ``info_lines`` may be a list or a callable returning a list (re-evaluated every frame).
     ``background(screen, dt)`` draws behind the menu (default: a frozen copy of the screen).
@@ -43,8 +53,10 @@ def run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=Non
     clock = pygame.time.Clock()
     popin = fx.PopIn(0.15)
     hover = fx.HoverAnim()
+    last_rects: list = []
     elapsed = 0.0
-    focus = -1
+    focus = min(default_focus, len(button_defs) - 1) if button_defs else -1
+    last_mouse = display.mouse_pos()
     w, h = screen.get_size()
 
     while True:
@@ -87,13 +99,18 @@ def run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=Non
             y += 10
 
         mouse = display.mouse_pos()
+        if mouse != last_mouse:  # moving the mouse onto a button focuses it
+            last_mouse = mouse
+            for i, r in enumerate(last_rects):
+                if r.collidepoint(mouse):
+                    focus = i
         rects = []
         for i, (label, color, hover_color, _action) in enumerate(button_defs):
             off_x, alpha = fx.staggered_slide(i, elapsed)
             rect = pygame.Rect(0, 0, 320, btn_h)
             rect.midtop = (w // 2 + off_x, y)
             rects.append(rect)
-            hov = hover.update(i, rect.collidepoint(mouse) or i == focus, dt)
+            hov = hover.update(i, i == focus, dt)
             if alpha < 1:
                 tmp = pygame.Surface((rect.w + 12, rect.h + 12), pygame.SRCALPHA)
                 pygame_ui.draw_button(tmp, pygame.Rect(6, 6, rect.w, rect.h), label, color, hover_color, hov, 24)
@@ -101,13 +118,20 @@ def run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=Non
                 screen.blit(tmp, (rect.x - 6, rect.y - 6))
             else:
                 pygame_ui.draw_button(screen, rect, label, color, hover_color, hov, 24)
+                if i == focus:
+                    pygame_ui.draw_focus(screen, rect, radius=12, markers=True)
             y += step
+        last_rects = rects
 
         if footer_left:
             screen.blit(pygame_ui.font(16).render(footer_left, True, (230, 240, 255)), (10, h - 26))
         if footer_right:
             surf = pygame_ui.font(16).render(footer_right, True, (230, 240, 255))
             screen.blit(surf, (w - surf.get_width() - 10, h - 26))
+        center_text = footer_center() if callable(footer_center) else footer_center
+        if center_text:
+            surf = pygame_ui.font(16).render(center_text, True, (255, 190, 170))
+            screen.blit(surf, surf.get_rect(midbottom=(w // 2, h - 8)))
 
         popin.apply(screen)
         display.present()
@@ -121,10 +145,15 @@ def run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=Non
                     res = on_esc()
                     if res:
                         return res
-                elif event.key in (pygame.K_DOWN, pygame.K_TAB):
-                    focus = (focus + 1) % n if n else -1
-                elif event.key == pygame.K_UP and n:
+                elif n and event.key in (pygame.K_DOWN, pygame.K_RIGHT, pygame.K_TAB):
+                    backwards = event.key == pygame.K_TAB and event.mod & pygame.KMOD_SHIFT
+                    focus = (focus + (-1 if backwards else 1)) % n
+                elif n and event.key in (pygame.K_UP, pygame.K_LEFT):
                     focus = (focus - 1) % n
+                elif n and event.key == pygame.K_HOME:
+                    focus = 0
+                elif n and event.key == pygame.K_END:
+                    focus = n - 1
                 elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                     action = button_defs[focus][3] if 0 <= focus < n else on_enter
                     res = action() if action else None
@@ -217,6 +246,7 @@ def show_chat_screen(app) -> None:
     popin = fx.PopIn()
     poller = _Poller(friends_client.list_chat, 2.5)
     elapsed = 0.0
+    pygame.key.set_repeat(350, 55)
 
     box = pygame.Rect(0, 0, 760, 460)
     box.center = screen.get_rect().center
@@ -295,7 +325,11 @@ def show_chat_screen(app) -> None:
                 if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
                     return
                 if event.type == pygame.KEYDOWN:
-                    if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    if event.key in (pygame.K_UP, pygame.K_DOWN) and friends:
+                        step_dir = -1 if event.key == pygame.K_UP else 1
+                        selected = friends[(friends.index(selected) + step_dir) % len(friends)]
+                        draft = ""
+                    elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                         send()
                     elif event.key == pygame.K_BACKSPACE:
                         draft = draft[:-1]
@@ -310,6 +344,7 @@ def show_chat_screen(app) -> None:
                     elif back_rect.collidepoint(event.pos):
                         return
     finally:
+        pygame.key.set_repeat()
         poller.stop()
 
 
@@ -420,7 +455,7 @@ def _join(app, session_id: str, admin_key: Optional[str] = None):
     if client.connect():
         app.mp_client = client
         return show_lobby_screen(app, client, bool(admin_key))
-    message(t("mp.title"), [t("mp.connect_failed")], error=True)
+    message(t("mp.title"), [t("mp.connect_failed"), client.last_error[:60]] if client.last_error else [t("mp.connect_failed")], error=True)
     return None
 
 

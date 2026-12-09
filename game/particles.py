@@ -23,11 +23,9 @@ class Particle:
         # Shrink over time
         self.size = max(0, self.size - (self.decay * 5 * dt))
 
-    def draw(self, surface):
+    def draw(self, surface, dy=0):
         if self.life > 0 and self.size > 0:
-            # Simple circle drawing
-            # Ensure coordinates are integers
-            pygame.draw.circle(surface, self.color, (int(self.x), int(self.y)), int(self.size))
+            pygame.draw.circle(surface, self.color, (int(self.x), int(self.y + dy)), int(self.size))
 
 class ParticleManager:
     def __init__(self):
@@ -43,10 +41,10 @@ class ParticleManager:
         # Remove dead particles
         self.particles = [p for p in self.particles if p.life > 0 and p.size > 0]
 
-    def draw(self, surface):
-        """Draw all particles."""
+    def draw(self, surface, dy=0):
+        """Draw all particles (``dy`` = vertical offset of the playfield inside the surface)."""
         for p in self.particles:
-            p.draw(surface)
+            p.draw(surface, dy)
 
     def create_jump_effect(self, x, y):
         """Create a dust cloud effect at the given position."""

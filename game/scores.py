@@ -18,13 +18,34 @@ def category_label(mode: str, difficulty: str, day: Optional[str]) -> str:
     return f"{t('mode.' + mode)} · {t('difficulty.' + difficulty)}"
 
 
-def submit_run(player: str, cfg: sim.RunConfig, inputs: list[int], day: Optional[str] = None) -> Optional[dict]:
-    """Send a run to the server, which re-simulates it to verify the score."""
-    payload = {"player": player, "seed": cfg.seed, "config": cfg.to_dict(), "inputs": inputs, "day": day}
+def submit_run(player: str, cfg: sim.RunConfig, inputs: list[int], day: Optional[str] = None,
+               powerup_types: Optional[list] = None) -> dict:
+    """Send a run to the server, which re-simulates it to verify the score.
+
+    Always returns a dict: the server's answer (``score``, ``rank``, ...) or ``{"error": code, ...}`` where
+    code is ``offline``, ``version``, ``auth``, ``rate`` or ``rejected`` - callers must show it, never swallow it.
+    """
+    payload = {"player": player, "seed": cfg.seed, "config": cfg.to_dict(), "inputs": inputs, "day": day,
+               "sim_version": sim.sim_version(powerup_types)}
     status, data = friends_client._request("POST", "/scores/submit", payload)
     if status == 200 and isinstance(data, dict):
         return data
-    print(f"Score submission failed (status {status}): {data}")
+    detail = data.get("detail") if isinstance(data, dict) else None
+    print(f"[Scores] submission failed (status {status}): {detail}")
+    if status == 0:
+        return {"error": "offline"}
+    if status == 409 and isinstance(detail, dict):
+        print(f"[Scores] game version {detail.get('client_version')} vs server {detail.get('server_version')}: "
+              "update the game or the server so both run the same code")
+        return {"error": "version", **{k: v for k, v in detail.items() if k != "error"}}
+    return {"error": {401: "auth", 429: "rate"}.get(status, "rejected"), "detail": str(detail)}
+
+
+def server_sim_version() -> Optional[str]:
+    """The rules fingerprint the server is running (``None`` if unreachable or too old to report one)."""
+    status, data = friends_client._request("GET", "/health")
+    if status == 200 and isinstance(data, dict):
+        return data.get("sim_version")
     return None
 
 

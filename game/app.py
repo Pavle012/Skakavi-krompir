@@ -67,6 +67,7 @@ class App:
         self.mp_host: Optional[multiplayer.SessionHost] = None
         self.wr_cache: dict[tuple, tuple[float, Optional[int]]] = {}
         self.submit_text = ""
+        self.server_warning = ""  # set when the online service runs different game rules
 
     # ------------------------------------------------------------------
     # Boot / shutdown
@@ -101,6 +102,7 @@ class App:
         else:
             self.name = namecheck.getname()
         self.achievements = achievements.AchievementManager()
+        threading.Thread(target=self._check_server_version, daemon=True).start()
 
     @property
     def screen(self) -> pygame.Surface:
@@ -313,7 +315,7 @@ class App:
         return menus.run_overlay(
             GAME_NAME, [], buttons, background=background, dim=30, wave_title=True,
             on_esc=lambda: "exit", on_enter=lambda: "start", per_frame=poll_discord,
-            footer_left=left, footer_right=right,
+            footer_left=left, footer_right=right, footer_center=lambda: self.server_warning,
         )
 
     # ------------------------------------------------------------------
@@ -338,13 +340,32 @@ class App:
         cached = self.wr_cache.get(self._wr_key(cfg, day))
         return cached[1] if cached else None
 
-    def _submit_async(self, cfg: sim.RunConfig, inputs: list[int], day: Optional[str]) -> None:
+    def _check_server_version(self) -> None:
+        """Compare the server's rules fingerprint with ours; warn loudly instead of failing silently later."""
+        theirs = scores.server_sim_version()
+        ours = sim.sim_version(self.powerup_types)
+        if theirs is not None and theirs != ours:
+            print(f"[Server] RULES MISMATCH: game {ours} vs server {theirs}. Online scores will be rejected "
+                  "until both run the same code (git pull on the server, restart it).")
+            self.server_warning = t("menu.server_mismatch")
+        else:
+            self.server_warning = ""
+
+    def _submit_async(self, cfg: sim.RunConfig, inputs: list[int], day: Optional[str], points: int) -> None:
         self.submit_text = t("lose.submitting")
 
         def work():
-            result = scores.submit_run(self.name, cfg, inputs, day)
-            if not result:
-                self.submit_text = t("lose.submit_failed")
+            result = scores.submit_run(self.name, cfg, inputs, day, self.powerup_types)
+            error = result.get("error")
+            if error:
+                self.submit_text = t({
+                    "offline": "lose.err_offline", "version": "lose.err_version", "auth": "lose.err_auth",
+                    "rate": "lose.err_rate",
+                }.get(error, "lose.err_rejected"))
+                if error == "version":
+                    self.server_warning = t("menu.server_mismatch")
+            elif result.get("score") != points:  # the server replayed our inputs and got a different answer
+                self.submit_text = t("lose.score_mismatch", server=result.get("score"), local=points)
             elif result.get("world_record"):
                 self.submit_text = t("lose.rank_wr")
             elif result.get("rank"):
@@ -514,15 +535,18 @@ class App:
             return text + (f"  |  {t('hud.wr', wr=wr)}" if wr is not None else "")
 
         def draw_scene(view: render.View) -> None:
-            field = display.field_surface()
-            render.draw_world(field, view)
+            canvas = display.canvas()
+            oy = display.field_offset(canvas.get_height())
+            view.oy = oy
+            render.draw_world(canvas, view)
             if tumble:
                 img = self.sprites.get(tumble.angle)
-                field.blit(img, img.get_rect(center=tumble.center))
+                cx, cy = tumble.center
+                canvas.blit(img, img.get_rect(center=(cx, cy + oy)))
             if celebration:
-                celebration.width = field.get_width()
-                celebration.draw(field)
-            display.compose(field)
+                celebration.width = canvas.get_width()
+                celebration.oy = oy
+                celebration.draw(canvas)
 
         def build_view(alpha: float) -> render.View:
             remotes = []
@@ -722,7 +746,7 @@ class App:
             if setup.day:
                 replays.save_best_for_day(replay_data, setup.day)
             if run.points > 0:
-                self._submit_async(cfg, inputs, setup.day)
+                self._submit_async(cfg, inputs, setup.day, run.points)
 
         label = ""
         if record_kind == fx.WORLD_RECORD:

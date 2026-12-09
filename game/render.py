@@ -27,7 +27,7 @@ class FloatingText:
         self.life -= dt
         return self.life > 0
 
-    def draw(self, screen: pygame.Surface) -> None:
+    def draw(self, screen: pygame.Surface, oy: int = 0) -> None:
         age = self.max_life - self.life
         pop = 0.55 + 0.45 * fx.ease_out_back(age / 0.2) if age < 0.2 else 1.0
         font = fonts.font(30)
@@ -38,7 +38,7 @@ class FloatingText:
         alpha = int(255 * max(0.0, min(1.0, self.life / self.max_life * 2.0)))
         text.set_alpha(alpha)
         shadow.set_alpha(alpha)
-        rect = text.get_rect(center=(self.x, self.y))
+        rect = text.get_rect(center=(self.x, self.y + oy))
         for dx, dy in ((2, 2), (-1, 2), (2, -1)):
             screen.blit(shadow, rect.move(dx, dy))
         screen.blit(text, rect)
@@ -90,93 +90,131 @@ class View:
     record_banner: str = ""
     powerfx: Optional[powerfx.PowerupFX] = None
     time: float = 0.0
+    oy: int = 0  # vertical offset of the 600px playfield inside the drawing surface
+
+
+_tint_cache: dict[tuple[int, int], pygame.Surface] = {}
+DANGER = (200, 40, 60)
+
+
+def _text(screen: pygame.Surface, size: int, text: str, color, pos, anchor: str = "topleft", alpha: int = 255) -> None:
+    """HUD text with a soft drop shadow so it stays readable on top of pipes."""
+    font = fonts.font(size)
+    main = font.render(text, True, color)
+    shadow = font.render(text, True, (10, 20, 45))
+    if alpha < 255:
+        main.set_alpha(alpha)
+        shadow.set_alpha(alpha)
+    rect = main.get_rect(**{anchor: pos})
+    for dx, dy in ((2, 2), (1, 2), (2, 1)):
+        screen.blit(shadow, rect.move(dx, dy))
+    screen.blit(main, rect)
+
+
+def _draw_out_of_bounds(screen: pygame.Surface, oy: int, t: float) -> None:
+    """Tint the zones above and below the playfield (leaving the field ends the run) and mark its edges."""
+    width, height = screen.get_size()
+    bottom = oy + sim.HEIGHT
+    if oy <= 0 and height <= bottom:
+        return
+    for top, band in ((0, oy), (bottom, height - bottom)):
+        if band <= 0:
+            continue
+        tint = _tint_cache.get((width, band))
+        if tint is None:
+            tint = pygame.Surface((width, band), pygame.SRCALPHA)
+            tint.fill((*DANGER, 78))
+            _tint_cache[(width, band)] = tint
+        screen.blit(tint, (0, top))
+    shift = int(t * 40) % 30
+    for edge in (oy - 1, bottom):  # dashed, slowly crawling boundary
+        for x in range(-30 + shift, width, 30):
+            pygame.draw.line(screen, (255, 150, 150), (x, edge), (x + 18, edge), 3)
 
 
 def draw_world(screen: pygame.Surface, v: View) -> None:
+    """Draw everything on ``screen`` (the whole canvas); the playfield starts ``v.oy`` pixels from the top."""
     run = v.run
-    width = screen.get_width()
+    oy = v.oy
+    width, height = screen.get_size()
     screen.fill(SKY)
     scroll = run.prev_scroll + (run.scroll - run.prev_scroll) * v.alpha
     y = run.prev_y + (run.y - run.prev_y) * v.alpha
 
     for pipe in run.visible_pipes(width):
         x = int(pipe.x + scroll)
-        pygame.draw.rect(screen, v.pipe_color, (x, 0, sim.PIPE_W, int(pipe.top_bottom)))
-        pygame.draw.rect(screen, v.pipe_color, (x, int(pipe.bottom_top), sim.PIPE_W, sim.HEIGHT - int(pipe.bottom_top)))
+        bottom_y = int(pipe.bottom_top) + oy
+        pygame.draw.rect(screen, v.pipe_color, (x, 0, sim.PIPE_W, int(pipe.top_bottom) + oy))  # pipes run on past the field
+        pygame.draw.rect(screen, v.pipe_color, (x, bottom_y, sim.PIPE_W, height - bottom_y))
 
     for p in run.visible_pickups(width):
-        powerfx.draw_pickup(screen, p.x + scroll, p.y, p.type_data, v.time)
+        powerfx.draw_pickup(screen, p.x + scroll, p.y + oy, p.type_data, v.time)
+
+    _draw_out_of_bounds(screen, oy, v.time)
 
     if v.powerfx is not None:
-        v.powerfx.draw_back(screen, run)
+        v.powerfx.draw_back(screen, run, oy)
 
     if v.particles is not None:
-        v.particles.draw(screen)
+        v.particles.draw(screen, oy)
 
     if v.ghost is not None and not v.ghost.dead:
         g = v.ghost
         gx = sim.PLAYER_X + 39 + (scroll - g.scroll)
         if -80 < gx < width + 80:
             img = v.sprites.get(g.angle, 110)
-            screen.blit(img, img.get_rect(center=(gx, g.y + 29)))
-            label = fonts.font(16).render(v.ghost_label, True, WHITE)
-            screen.blit(label, label.get_rect(center=(gx, g.y - 8)))
+            screen.blit(img, img.get_rect(center=(gx, g.y + 29 + oy)))
+            _text(screen, 16, v.ghost_label, WHITE, (gx, g.y - 8 + oy), "center")
 
     for rp in v.remotes:
         img = v.sprites.get(rp.rot, 150)
-        screen.blit(img, img.get_rect(center=(rp.x + 39, rp.y + 29)))
-        label = fonts.font(18).render(rp.name, True, WHITE)
-        screen.blit(label, label.get_rect(center=(rp.x + 39, rp.y - 10)))
+        screen.blit(img, img.get_rect(center=(rp.x + 39, rp.y + 29 + oy)))
+        _text(screen, 18, rp.name, WHITE, (rp.x + 39, rp.y - 10 + oy), "center")
 
-    center = (sim.PLAYER_X + sim.SPRITE_W / 2, y + sim.SPRITE_H / 2)
+    center = (sim.PLAYER_X + sim.SPRITE_W / 2, y + sim.SPRITE_H / 2 + oy)
     if not v.hide_potato:
         if v.powerfx is not None:
-            v.powerfx.draw_trail(screen, v.sprites, run)
+            v.powerfx.draw_trail(screen, v.sprites, run, oy)
         img = v.sprites.get(run.angle)
         screen.blit(img, img.get_rect(center=center))
     if v.powerfx is not None:
-        v.powerfx.draw_front(screen, run, center)
+        v.powerfx.draw_front(screen, run, center, oy)
         v.powerfx.draw_tint(screen)
 
     for ft in v.texts:
-        ft.draw(screen)
+        ft.draw(screen, oy)
     _draw_hud(screen, v)
 
 
 def _draw_hud(screen: pygame.Surface, v: View) -> None:
     run = v.run
+    oy = v.oy
     width = screen.get_width()
-    points = fonts.font(36).render(t("hud.points", points=run.points), True, WHITE)
-    screen.blit(points, (width - points.get_width() - 10, 10))
-    screen.blit(fonts.font(18).render(v.mode_label, True, WHITE), (10, 10))
+    bottom = sim.HEIGHT + oy  # bottom edge of the playfield
+    _text(screen, 36, t("hud.points", points=run.points), WHITE, (width - 10, 10 + oy), "topright")
+    _text(screen, 18, v.mode_label, WHITE, (10, 10 + oy))
 
     if run.cfg.game_mode == "Time Attack":
-        color = (255, 100, 100) if run.time_left < 10 else WHITE
-        timer = fonts.font(36).render(t("hud.time", seconds=int(run.time_left)), True, color)
-        screen.blit(timer, (width // 2 - timer.get_width() // 2, 10))
+        color = (255, 110, 110) if run.time_left < 10 else WHITE
+        _text(screen, 36, t("hud.time", seconds=int(run.time_left)), color, (width // 2, 10 + oy), "midtop")
 
-    powerfx.draw_effect_hud(screen, run, v.time, lambda kind: t(_EFFECT_LABELS.get(kind, "effect.shield_name")))
-
-    if v.record_banner:
-        banner = fonts.font(20).render(v.record_banner, True, (255, 230, 120))
-        screen.blit(banner, (width // 2 - banner.get_width() // 2, sim.HEIGHT - 34))
+    powerfx.draw_effect_hud(screen, run, v.time, lambda kind: t(_EFFECT_LABELS.get(kind, "effect.shield_name")), oy)
 
     info = v.replay_info
     if info:
-        font = fonts.font(18)
         status = t("replay.paused") if info["paused"] else t("replay.playing")
-        screen.blit(font.render(t("replay.status", status=status, speed=info["speed"]), True, (255, 255, 0)),
-                    (10, sim.HEIGHT - 30))
-        bar = pygame.Rect(20, sim.HEIGHT - 50, width - 40, 10)
+        _text(screen, 18, t("replay.status", status=status, speed=info["speed"]), (255, 255, 0), (10, bottom - 30))
+        bar = pygame.Rect(20, bottom - 50, width - 40, 10)
         pygame.draw.rect(screen, (100, 100, 100), bar, border_radius=5)
         total = max(1, info["total"])
         progress = min(1.0, info["frame"] / total)
         pygame.draw.rect(screen, (255, 255, 0), (bar.x, bar.y, int(bar.w * progress), bar.h), border_radius=5)
         for frame in info["markers"]:
             pygame.draw.circle(screen, WHITE, (int(bar.x + frame / total * bar.w), bar.y + 5), 2)
-        help_text = font.render(t("replay.help"), True, WHITE)
-        screen.blit(help_text, (width - help_text.get_width() - 10, sim.HEIGHT - 30))
-    elif v.hint:
-        hint = fonts.font(18).render(v.hint, True, (255, 255, 255))
-        hint.set_alpha(190)
-        screen.blit(hint, (width // 2 - hint.get_width() // 2, sim.HEIGHT - 30))
+        _text(screen, 18, t("replay.help"), WHITE, (width - 10, bottom - 30), "topright")
+        return
+    # Two stacked lines at the bottom centre: the control hint (first seconds only) above the records line.
+    if v.record_banner:
+        _text(screen, 20, v.record_banner, (255, 230, 120), (width // 2, bottom - 8), "midbottom")
+    if v.hint:
+        _text(screen, 18, v.hint, WHITE, (width // 2, bottom - 42), "midbottom", alpha=210)

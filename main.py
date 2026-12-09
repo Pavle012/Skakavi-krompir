@@ -13,7 +13,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 VENV = os.path.join(ROOT, ".venv")
-REQUIRED_MODULES = ("pygame", "pymunk", "requests", "PIL", "websocket")
+REQUIRED_MODULES = ("pygame", "pymunk", "requests", "PIL")
 
 
 def _missing_modules() -> list[str]:

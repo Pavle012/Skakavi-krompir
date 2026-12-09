@@ -31,6 +31,7 @@ from game import sim
 DB = os.environ.get("SKAKAVI_DB", "scores.db")
 ROOT = os.path.dirname(os.path.abspath(__file__))
 POWERUP_TYPES = sim.load_powerup_types(os.path.join(ROOT, "assets"))
+SIM_VERSION = sim.sim_version(POWERUP_TYPES)
 
 SESSION_TTL = 60 * 24 * 3600
 MAX_NAME_LEN = 24
@@ -275,6 +276,7 @@ class RunSubmission(BaseModel):
     config: dict
     inputs: list[int] = Field(max_length=60000)
     day: Optional[str] = None
+    sim_version: Optional[str] = None  # the client's rules fingerprint (see game.sim.sim_version)
 
 
 def _board_where(mode: str, difficulty: str, day: Optional[str]):
@@ -288,6 +290,10 @@ def submit_run(body: RunSubmission, request: Request, user: Optional[str] = Depe
     """Re-simulate the run from its inputs; the *server-computed* score is what counts."""
     if not submit_limiter.allow(client_ip(request)):
         raise HTTPException(status_code=429, detail="Slow down")
+    if body.sim_version is not None and body.sim_version != SIM_VERSION:
+        # Never replay inputs under different rules: the result would be meaningless (and silently 0).
+        raise HTTPException(status_code=409, detail={
+            "error": "version_mismatch", "server_version": SIM_VERSION, "client_version": body.sim_version})
     player = clean_name(body.player)
     if account_exists(player) and user != player:
         raise HTTPException(status_code=401, detail="Sign in to submit scores under a registered name")
@@ -315,7 +321,7 @@ def submit_run(body: RunSubmission, request: Request, user: Optional[str] = Depe
     if not result.finished:
         raise HTTPException(status_code=422, detail="Run did not end")
     if result.points <= 0:
-        return {"score": 0, "rank": None, "personal_best": False, "world_record": False}
+        return {"score": 0, "rank": None, "personal_best": False, "world_record": False, "sim_version": SIM_VERSION}
 
     where, params = _board_where(cfg.game_mode, cfg.difficulty, day)
     with db() as conn:
@@ -331,7 +337,7 @@ def submit_run(body: RunSubmission, request: Request, user: Optional[str] = Depe
             f"SELECT COUNT(*) FROM (SELECT player FROM scores WHERE {where} GROUP BY player HAVING MAX(score) > ?)",
             (*params, result.points),
         ).fetchone()[0] + 1
-    return {"score": result.points, "rank": rank,
+    return {"score": result.points, "rank": rank, "sim_version": SIM_VERSION,
             "personal_best": result.points > prev_best, "world_record": result.points > top}
 
 
@@ -762,4 +768,4 @@ async def multiplayer_websocket(websocket: WebSocket, session_id: str):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "sessions": len(multiplayer_sessions)}
+    return {"status": "ok", "sessions": len(multiplayer_sessions), "sim_version": SIM_VERSION}
