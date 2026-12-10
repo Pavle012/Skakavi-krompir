@@ -9,6 +9,7 @@ from game.i18n import t
 from shared import friends_client
 
 MAX_PASS_LEN = 64
+TEXT_FIELDS = ("name", "password")
 
 
 def _quit():
@@ -26,22 +27,48 @@ def _auth_error(code: str) -> str:
 
 
 def getname() -> str:
-    """Blocking name screen; returns the chosen name (and may sign in)."""
+    """Blocking name screen; returns the chosen name (and may sign in).
+
+    Keyboard: Tab / Up / Down move between the fields, checkboxes and buttons (Shift+Tab goes back),
+    Left/Right switch between Save and Exit, Space toggles a checkbox, Enter confirms.
+    """
     if not pygame.get_init():
         pygame.init()
+    with pygame_ui.key_repeat():
+        return _getname()
+
+
+def _getname() -> str:
     screen = display.canvas()
 
     text = ""
     password = ""
     remember = False
     online = False
-    field = "name"
+    focus = "name"
     error = ""
     confirm_create = False
     elapsed = 0.0
     clock = pygame.time.Clock()
     popin = fx.PopIn()
     draw = pygame_ui.draw_rounded_rect
+
+    def order() -> list[str]:
+        return ["name", *(["password"] if online else []), "online", "remember", "save", "exit"]
+
+    def move(step: int) -> None:
+        nonlocal focus
+        items = order()
+        focus = items[(items.index(focus) + step) % len(items)] if focus in items else "name"
+
+    def toggle(which: str) -> None:
+        nonlocal online, remember, password, error, confirm_create, focus
+        if which == "online":
+            online = not online
+            password, error, confirm_create = "", "", False
+            focus = "password" if online else "name"
+        else:
+            remember = not remember
 
     def submit() -> str | None:
         nonlocal error, confirm_create
@@ -87,8 +114,9 @@ def getname() -> str:
             screen.blit(pygame_ui.font(22).render(t("name.password"), True, (190, 190, 215)), (box.x + 24, box.y + 176))
             y = box.y + 270
 
-        def field_box(rect, value, active, masked=False, now=elapsed, surface=screen):
-            draw(surface, (50, 50, 72), rect, radius=8, border=2, border_color=(170, 170, 255) if active else (130, 130, 210))
+        def field_box(rect, value, name, masked=False, now=elapsed, surface=screen, active_name=focus):
+            active = active_name == name
+            draw(surface, (50, 50, 72), rect, radius=8, border=2, border_color=(170, 170, 255) if active else (110, 110, 170))
             shown = "*" * len(value) if masked else value
             surf = pygame_ui.font(26).render(shown, True, (255, 255, 255))
             i = 0
@@ -99,22 +127,26 @@ def getname() -> str:
             if active and (int(now) // 500) % 2 == 0:
                 cx = rect.x + 11 + surf.get_width()
                 pygame.draw.line(surface, (255, 255, 255), (cx, rect.y + 6), (cx, rect.bottom - 6), 2)
+            if active:
+                pygame_ui.draw_focus(surface, rect, radius=10)
 
-        field_box(name_rect, text, field == "name")
+        field_box(name_rect, text, "name")
         if online:
-            field_box(pass_rect, password, field == "password", masked=True)
+            field_box(pass_rect, password, "password", masked=True)
 
-        def checkbox(rect, label, checked, surface=screen):
+        def checkbox(rect, label, checked, name, surface=screen, active_name=focus):
             draw(surface, (55, 55, 80), rect, radius=5, border=2, border_color=(180, 180, 200))
             if checked:
                 pygame.draw.rect(surface, (100, 220, 130), rect.inflate(-6, -6), border_radius=3)
-            lbl = pygame_ui.font(16).render(label, True, (210, 210, 220))
+            lbl = pygame_ui.font(16).render(label, True, (255, 255, 255) if active_name == name else (210, 210, 220))
             surface.blit(lbl, (rect.right + 10, rect.y + (rect.h - lbl.get_height()) // 2))
+            if active_name == name:
+                pygame_ui.draw_focus(surface, pygame.Rect(rect.x, rect.y, rect.w + 14 + lbl.get_width(), rect.h), radius=8)
 
         online_rect = pygame.Rect(box.x + 24, y, 22, 22)
         remember_rect = pygame.Rect(box.x + 24, y + 34, 22, 22)
-        checkbox(online_rect, t("name.online"), online)
-        checkbox(remember_rect, t("name.remember"), remember)
+        checkbox(online_rect, t("name.online"), online, "online")
+        checkbox(remember_rect, t("name.remember"), remember, "remember")
 
         if error:
             screen.blit(pygame_ui.font(16).render(error, True, (255, 150, 130)), (box.x + 24, y + 66))
@@ -122,11 +154,12 @@ def getname() -> str:
         bw = (box.w - 56) // 2
         save_rect = pygame.Rect(box.x + 24, box.bottom - 92, bw, 38)
         exit_rect = pygame.Rect(save_rect.right + 8, box.bottom - 92, bw, 38)
-        mouse = display.mouse_pos()
         pygame_ui.draw_button(screen, save_rect, t("name.save"), (36, 140, 70), (46, 180, 100),
-                              1.0 if save_rect.collidepoint(mouse) else 0.0, 22)
+                              1.0 if focus == "save" else 0.0, 22)
         pygame_ui.draw_button(screen, exit_rect, t("name.exit"), (160, 40, 40), (200, 60, 50),
-                              1.0 if exit_rect.collidepoint(mouse) else 0.0, 22)
+                              1.0 if focus == "exit" else 0.0, 22)
+        if focus in ("save", "exit"):
+            pygame_ui.draw_focus(screen, save_rect if focus == "save" else exit_rect, radius=10)
         pygame_ui.blit_center(screen, pygame_ui.font(16).render(t("name.hint"), True, (130, 130, 150)),
                               (box.centerx, box.bottom - 30))
 
@@ -138,37 +171,48 @@ def getname() -> str:
             if event.type == pygame.QUIT:
                 _quit()
             if event.type == pygame.KEYDOWN:
-                if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                    result = submit()
-                    if result:
-                        return result
-                elif event.key == pygame.K_ESCAPE:
-                    _quit()
-                elif event.key == pygame.K_TAB and online:
-                    field = "password" if field == "name" else "name"
-                elif event.key == pygame.K_BACKSPACE:
-                    if field == "password" and online:
-                        password = password[:-1]
+                key = event.key
+                if key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    if focus in ("online", "remember"):
+                        toggle(focus)
+                    elif focus == "exit":
+                        _quit()
                     else:
-                        text = text[:-1]
-                    confirm_create = False
-                elif event.unicode and event.unicode.isprintable():
-                    confirm_create = False
-                    if field == "password" and online and len(password) < MAX_PASS_LEN:
-                        password += event.unicode
-                    elif field == "name" and len(text) < settings.MAX_NAME_LEN:
-                        text += event.unicode
+                        result = submit()
+                        if result:
+                            return result
+                elif key == pygame.K_ESCAPE:
+                    _quit()
+                elif key in (pygame.K_TAB, pygame.K_DOWN, pygame.K_UP):
+                    backwards = key == pygame.K_UP or (key == pygame.K_TAB and event.mod & pygame.KMOD_SHIFT)
+                    move(-1 if backwards else 1)
+                elif key in (pygame.K_LEFT, pygame.K_RIGHT) and focus in ("save", "exit"):
+                    focus = "exit" if focus == "save" else "save"
+                elif key == pygame.K_SPACE and focus in ("online", "remember"):
+                    toggle(focus)
+                elif focus in TEXT_FIELDS:
+                    if key == pygame.K_BACKSPACE:
+                        if focus == "password":
+                            password = password[:-1]
+                        else:
+                            text = text[:-1]
+                        confirm_create = False
+                    elif event.unicode and event.unicode.isprintable():
+                        confirm_create = False
+                        if focus == "password" and len(password) < MAX_PASS_LEN:
+                            password += event.unicode
+                        elif focus == "name" and len(text) < settings.MAX_NAME_LEN:
+                            text += event.unicode
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 if online_rect.collidepoint(event.pos):
-                    online = not online
-                    field = "password" if online else "name"
-                    password, error, confirm_create = "", "", False
+                    toggle("online")
                 elif remember_rect.collidepoint(event.pos):
-                    remember = not remember
+                    toggle("remember")
+                    focus = "remember"
                 elif online and pass_rect.collidepoint(event.pos):
-                    field = "password"
+                    focus = "password"
                 elif name_rect.collidepoint(event.pos):
-                    field = "name"
+                    focus = "name"
                 elif save_rect.collidepoint(event.pos):
                     result = submit()
                     if result:

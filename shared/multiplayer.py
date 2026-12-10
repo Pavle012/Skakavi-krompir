@@ -10,9 +10,7 @@ import threading
 import time
 from typing import Optional
 
-import websocket
-
-from shared import friends_client
+from shared import friends_client, wsclient
 
 SEND_INTERVAL = 1 / 30  # state updates are throttled to 30 Hz
 
@@ -62,14 +60,12 @@ class GameClient:
         self.should_start_game = False
         self.was_kicked = False
         self.connection_error = False
+        self.last_error = ""  # human-readable reason of the last connection failure
         self._last_send = 0.0
 
     def connect(self) -> bool:
         try:
-            self.socket = websocket.create_connection(
-                friends_client.multiplayer_websocket_url(self.session_id), timeout=5
-            )
-            self.socket.settimeout(None)
+            self.socket = wsclient.create_connection(friends_client.multiplayer_websocket_url(self.session_id), timeout=5)
             self.running = True
             threading.Thread(target=self.listen_loop, daemon=True).start()
             join = {"type": "join", "name": self.name}
@@ -79,6 +75,7 @@ class GameClient:
             return True
         except Exception as exc:
             print(f"[Client] Connection failed: {exc}")
+            self.last_error = str(exc)
             self.connection_error = True
             return False
 

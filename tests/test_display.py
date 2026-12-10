@@ -36,10 +36,14 @@ class PlanTests(unittest.TestCase):
         p = self.plan((400, 300), 1.0)
         self.assertEqual((p.canvas_w, p.canvas_h, p.scale), (800, 600, 0.5))
 
-    def test_huge_windows_get_bars_instead_of_unbounded_lookahead(self):
-        p = self.plan((3840, 2160), 1.0)
+    def test_wide_windows_use_the_whole_window_no_black_bars(self):
+        p = self.plan((2560, 1003), 1.0)  # the ultra-wide window from a real bug report
+        self.assertEqual((p.canvas_w, p.canvas_h, p.scale, p.ox, p.oy), (2560, 1003, 1.0, 0, 0))
+
+    def test_only_absurd_windows_get_bars(self):
+        p = self.plan((5000, 3000), 1.0)
         self.assertEqual((p.canvas_w, p.canvas_h), display.MAX_CANVAS)
-        self.assertEqual((p.ox, p.oy), ((3840 - 1600) // 2, (2160 - 1200) // 2))
+        self.assertGreater(p.ox, 0)
 
     def test_fit_mode_keeps_the_old_stretch_behaviour(self):
         p = self.plan((1600, 900), 0.0)
@@ -88,9 +92,7 @@ class RuntimeTests(unittest.TestCase):
         display.present()
         self.assertEqual(display.canvas().get_size(), (1280, 720))
         self.assertGreater(display.version(), before)
-        field = display.field_surface()
-        self.assertEqual(field.get_size(), (1280, 600))
-        display.compose(field)  # bands above/below the playfield must not crash
+        self.assertEqual(display.field_offset(display.canvas().get_height()), 60)  # playfield centred in 720px
 
     def test_changing_the_scale_resizes_the_window_and_keeps_native_pixels(self):
         display.set_scale(2.0)

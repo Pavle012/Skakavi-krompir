@@ -237,6 +237,7 @@ class RecordCelebration:
         self._flash_sent = False
         self.finished = False
         self.width = sim.WIDTH  # playfield width; the app sets it to the real drawing width
+        self.oy = 0             # vertical offset of the playfield inside the drawing surface
 
     # ---- colours ----
     def _theme(self, phase: float = 0.0):
@@ -313,20 +314,21 @@ class RecordCelebration:
                 radius = int(30 + age * 520)
                 alpha = int(220 * (1 - age / 0.9))
                 col = (*self._theme(start), alpha)
-                pygame.draw.circle(overlay, col, (int(rx), int(ry)), radius, max(2, int(8 * (1 - age / 0.9))))
+                pygame.draw.circle(overlay, col, (int(rx), int(ry + self.oy)), radius, max(2, int(8 * (1 - age / 0.9))))
 
         # Sparks and confetti.
         for s in self.sparks:
             a = int(255 * clamp01(s.life / s.max_life))
             if s.kind == "spark":
-                tail = (s.x - s.vx * 0.04, s.y - s.vy * 0.04)
-                pygame.draw.line(overlay, (*s.color, a), tail, (s.x, s.y), max(2, int(s.size / 2)))
-                pygame.draw.circle(overlay, (*s.color, a), (int(s.x), int(s.y)), max(2, int(s.size / 2)))
+                tail = (s.x - s.vx * 0.04, s.y + self.oy - s.vy * 0.04)
+                pygame.draw.line(overlay, (*s.color, a), tail, (s.x, s.y + self.oy), max(2, int(s.size / 2)))
+                pygame.draw.circle(overlay, (*s.color, a), (int(s.x), int(s.y + self.oy)), max(2, int(s.size / 2)))
             else:
                 size = s.size
                 dx, dy = math.cos(s.angle) * size, math.sin(s.angle) * size
-                pts = [(s.x - dx, s.y - dy * 0.4), (s.x + dx, s.y + dy * 0.4),
-                       (s.x + dx * 0.6, s.y + dy * 0.4 + size * 0.5), (s.x - dx * 0.6, s.y - dy * 0.4 + size * 0.5)]
+                ys = s.y + self.oy
+                pts = [(s.x - dx, ys - dy * 0.4), (s.x + dx, ys + dy * 0.4),
+                       (s.x + dx * 0.6, ys + dy * 0.4 + size * 0.5), (s.x - dx * 0.6, ys - dy * 0.4 + size * 0.5)]
                 pygame.draw.polygon(overlay, (*s.color, a), pts)
 
         # Initial white flash.
@@ -338,9 +340,9 @@ class RecordCelebration:
         shake = 0
         if self.t < 0.4:
             shake = int(10 * (1 - self.t / 0.4))
-        ox = _rng.randint(-shake, shake) if shake else 0
-        oy = _rng.randint(-shake, shake) if shake else 0
-        screen.blit(overlay, (ox, oy))
+        sx = _rng.randint(-shake, shake) if shake else 0
+        sy = _rng.randint(-shake, shake) if shake else 0
+        screen.blit(overlay, (sx, sy))
 
         # The potato itself.
         px, py, angle, alpha = self.potato_pose()
@@ -359,8 +361,8 @@ class RecordCelebration:
                 radius = int(side / 2 * (1 - step / 7))
                 pygame.draw.circle(glow, (*glow_color, 16), glow.get_rect().center, radius)
             glow.set_alpha(alpha)
-            screen.blit(glow, glow.get_rect(center=(px + ox, py + oy)))
-            screen.blit(img, img.get_rect(center=(px + ox, py + oy)))
+            screen.blit(glow, glow.get_rect(center=(px + sx, py + self.oy + sy)))
+            screen.blit(img, img.get_rect(center=(px + sx, py + self.oy + sy)))
 
         self._draw_banner(screen)
 
@@ -382,7 +384,7 @@ class RecordCelebration:
         shadow = pygame.transform.smoothscale(shadow, size)
         text.set_alpha(alpha)
         shadow.set_alpha(alpha)
-        cx, cy = w // 2, int(h * 0.62)
+        cx, cy = w // 2, self.oy + int(sim.HEIGHT * 0.62)
         screen.blit(shadow, shadow.get_rect(center=(cx + 3, cy + 3)))
         screen.blit(text, text.get_rect(center=(cx, cy)))
         if self.sublabel:

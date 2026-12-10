@@ -6,10 +6,11 @@ stretching a small picture. The *render scale* setting zooms everything (1x, 1.5
 "fit window"): the canvas is ``window size / scale`` and is magnified when presented.
 
 * The playfield is always ``sim.HEIGHT`` (600) logical pixels tall and starts at the left edge of
-  the canvas; extra width shows more of the course ahead, extra height shows the out-of-bounds
-  bands above and below it (so everyone plays the same field).
+  the canvas, vertically centred (``field_offset``); extra width shows more of the course ahead and
+  extra height shows the world carrying on through the (tinted) out-of-bounds zones above and
+  below it, so everyone plays the same field.
 * The canvas is never smaller than 800x600 (the window is scaled down below that) and never larger
-  than ``MAX_CANVAS`` (extra window space becomes bars) so lookahead stays reasonable.
+  than ``MAX_CANVAS``.
 
 Always use ``events()`` / ``mouse_pos()`` instead of ``pygame.event.get()`` /
 ``pygame.mouse.get_pos()`` so mouse positions are converted to canvas coordinates.
@@ -24,10 +25,8 @@ import pygame
 from game import sim
 
 BASE = (sim.WIDTH, sim.HEIGHT)
-MAX_CANVAS = (1600, 1200)
+MAX_CANVAS = (3840, 2160)  # a 4K window at scale 1 still gets a full-size canvas
 BAR_COLOR = (12, 12, 22)
-BAND_COLOR = (22, 38, 62)
-BAND_EDGE = (110, 170, 220)
 
 
 class Plan(NamedTuple):
@@ -69,7 +68,6 @@ def field_offset(canvas_h: int) -> int:
 
 
 _canvas: Optional[pygame.Surface] = None
-_field: Optional[pygame.Surface] = None
 _scaled: Optional[pygame.Surface] = None
 _plan = compute_plan(BASE, 1.0)
 _setting = 1.0
@@ -110,13 +108,12 @@ def _open_window(fullscreen: bool) -> None:
 
 def _sync() -> None:
     """Recompute the plan from the current window size; reallocate the canvas if its size changed."""
-    global _canvas, _field, _plan, _scaled, _version
+    global _canvas, _plan, _scaled, _version
     window = pygame.display.get_surface()
     plan = compute_plan(window.get_size(), _setting)
     if _canvas is None or _canvas.get_size() != (plan.canvas_w, plan.canvas_h):
         _canvas = pygame.Surface((plan.canvas_w, plan.canvas_h)).convert()
         _canvas.fill(BAR_COLOR)
-        _field = None
         _version += 1
     if (plan.out_w, plan.out_h) != (_plan.out_w, _plan.out_h):
         _scaled = None
@@ -169,33 +166,6 @@ def set_fullscreen(enabled: bool) -> None:
 def toggle_fullscreen() -> bool:
     set_fullscreen(not _fullscreen)
     return _fullscreen
-
-
-# ---------------------------------------------------------------------------
-# Playfield helper: a 600px-tall strip drawn in sim coordinates, then placed into the canvas
-# ---------------------------------------------------------------------------
-def field_surface() -> pygame.Surface:
-    """A (canvas width x 600) surface to draw the world on, in simulation coordinates."""
-    global _field
-    cv = canvas()
-    if _field is None or _field.get_width() != cv.get_width():
-        _field = pygame.Surface((cv.get_width(), sim.HEIGHT)).convert()
-    return _field
-
-
-def compose(field: pygame.Surface) -> pygame.Surface:
-    """Put the playfield into the canvas, painting the out-of-bounds bands around it."""
-    cv = canvas()
-    oy = field_offset(cv.get_height())
-    if oy:
-        cv.fill(BAND_COLOR, (0, 0, cv.get_width(), oy))
-        bottom = oy + sim.HEIGHT
-        cv.fill(BAND_COLOR, (0, bottom, cv.get_width(), cv.get_height() - bottom))
-    cv.blit(field, (0, oy))
-    if oy:
-        pygame.draw.line(cv, BAND_EDGE, (0, oy), (cv.get_width(), oy), 2)
-        pygame.draw.line(cv, BAND_EDGE, (0, oy + sim.HEIGHT - 1), (cv.get_width(), oy + sim.HEIGHT - 1), 2)
-    return cv
 
 
 # ---------------------------------------------------------------------------

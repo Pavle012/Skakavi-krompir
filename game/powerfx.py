@@ -308,24 +308,26 @@ class PowerupFX:
         self._overlay.fill((0, 0, 0, 0))
         return self._overlay
 
-    def draw_back(self, screen: pygame.Surface, run: sim.Run) -> None:
-        """Speed lines and slow-motion bubbles (behind the potato)."""
+    def draw_back(self, screen: pygame.Surface, run: sim.Run, oy: int = 0) -> None:
+        """Speed lines and slow-motion bubbles (behind the potato). ``oy``: playfield offset in ``screen``."""
         self.view_w = screen.get_width()
         if not self.lines and not self.bubbles:
             return
         ov = self._scratch(screen)
         for x, y, length, _speed, alpha in self.lines:
+            y += oy
             a = int(alpha * max(self.levels["boost"], 0.25))
             pygame.draw.line(ov, (255, 235, 225, a), (x, y), (x + length, y), 2)
             pygame.draw.line(ov, (255, 120, 90, a // 2), (x + length * 0.4, y + 3), (x + length, y + 3), 1)
         for x, y, r, _d, age in self.bubbles:
+            y += oy
             a = int(185 * min(1.0, age * 2) * self.levels["slow"])
             pygame.draw.circle(ov, (200, 225, 255, a // 4), (int(x), int(y)), int(r))
             pygame.draw.circle(ov, (200, 225, 255, a), (int(x), int(y)), int(r), width=2)
             pygame.draw.circle(ov, (230, 240, 255, a), (int(x - r * 0.35), int(y - r * 0.35)), max(1, int(r * 0.18)))
         screen.blit(ov, (0, 0))
 
-    def draw_trail(self, screen: pygame.Surface, sprites, run: sim.Run) -> None:
+    def draw_trail(self, screen: pygame.Surface, sprites, run: sim.Run, oy: int = 0) -> None:
         """Afterimages behind the potato while boosted."""
         level = self.levels["boost"]
         if level < 0.05 or run.dead:
@@ -336,9 +338,9 @@ class PowerupFX:
             if alpha <= 6:
                 continue
             img = sprites.get(angle, max(10, alpha // 12 * 12))
-            screen.blit(img, img.get_rect(center=(sim.PLAYER_X + sim.SPRITE_W / 2 - i * 17, y + sim.SPRITE_H / 2)))
+            screen.blit(img, img.get_rect(center=(sim.PLAYER_X + sim.SPRITE_W / 2 - i * 17, y + sim.SPRITE_H / 2 + oy)))
 
-    def draw_front(self, screen: pygame.Surface, run: sim.Run, center: tuple[float, float]) -> None:
+    def draw_front(self, screen: pygame.Surface, run: sim.Run, center: tuple[float, float], oy: int = 0) -> None:
         """Shield bubble, slow-motion clock ring, rings, sparks and icon pops."""
         ov = self._scratch(screen)
         drew = False
@@ -354,13 +356,14 @@ class PowerupFX:
             k = r.age / r.life
             radius = fx.lerp(r.r0, r.r1, fx.ease_out_cubic(k))
             width = max(1, int(r.width * (1 - k)))
-            pygame.draw.circle(ov, (*r.color, int(230 * (1 - k))), (int(r.x), int(r.y)), int(radius), width)
+            pygame.draw.circle(ov, (*r.color, int(230 * (1 - k))), (int(r.x), int(r.y + oy)), int(radius), width)
             drew = True
         for s in self.sparks:
             a = int(255 * fx.clamp01(s.life / s.max_life))
-            tail = (s.x - s.vx * 0.03, s.y - s.vy * 0.03)
-            pygame.draw.line(ov, (*s.color, a), tail, (s.x, s.y), max(1, int(s.size * 0.6)))
-            pygame.draw.circle(ov, (*s.color, a), (int(s.x), int(s.y)), max(1, int(s.size / 2)))
+            sy = s.y + oy
+            tail = (s.x - s.vx * 0.03, sy - s.vy * 0.03)
+            pygame.draw.line(ov, (*s.color, a), tail, (s.x, sy), max(1, int(s.size * 0.6)))
+            pygame.draw.circle(ov, (*s.color, a), (int(s.x), int(sy)), max(1, int(s.size / 2)))
             drew = True
         if drew:
             screen.blit(ov, (0, 0))
@@ -369,7 +372,7 @@ class PowerupFX:
             scale = 1.0 + 1.8 * fx.ease_out_cubic(k)
             surf = pygame.transform.smoothscale(p.surf, (int(p.surf.get_width() * scale), int(p.surf.get_height() * scale)))
             surf.set_alpha(int(255 * (1 - k)))
-            screen.blit(surf, surf.get_rect(center=(p.x, p.y - 18 * k)))
+            screen.blit(surf, surf.get_rect(center=(p.x, p.y + oy - 18 * k)))
 
     def _draw_shield(self, ov: pygame.Surface, center: tuple[float, float], remaining: float) -> None:
         cx, cy = center
@@ -458,13 +461,13 @@ class PowerupFX:
 _hud_bg: Optional[pygame.Surface] = None
 
 
-def draw_effect_hud(screen: pygame.Surface, run: sim.Run, t: float, label_for) -> None:  # label_for(kind) -> str
+def draw_effect_hud(screen: pygame.Surface, run: sim.Run, t: float, label_for, oy: int = 0) -> None:  # label_for(kind) -> str
     """Icon + draining bar for each active effect (blinks when about to end)."""
     global _hud_bg
     if _hud_bg is None:
         _hud_bg = pygame.Surface((172, 30), pygame.SRCALPHA)
         pygame.draw.rect(_hud_bg, (0, 0, 0, 100), _hud_bg.get_rect(), border_radius=8)
-    y = 40
+    y = 40 + oy
     for name, eff in run.effects.items():
         color = fx.lerp_color(_rgb(eff.get("color", (255, 255, 255))), (255, 255, 255), 0.3)
         remaining = max(0.0, eff["end"] - run.sim_time)

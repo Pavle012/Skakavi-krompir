@@ -84,6 +84,28 @@ DIFFICULTIES: dict[str, Preset] = {
 }
 
 
+RULES_VERSION = 1  # bump by hand when a rule changes in a way the constants below do not capture
+
+
+def sim_version(powerup_types: Optional[list[dict[str, Any]]] = None) -> str:
+    """Short fingerprint of the physics, presets, hitbox and powerups.
+
+    The client and the score server must agree on it: otherwise the server replays a player's inputs with
+    different rules and computes a different (usually zero) score.
+    """
+    types = DEFAULT_POWERUP_TYPES if powerup_types is None else powerup_types
+    payload = json.dumps(
+        [
+            RULES_VERSION, WIDTH, HEIGHT, SPRITE_W, SPRITE_H, PLAYER_X, PIPE_W, STEP, START_SCROLL, PICKUP_SIZE,
+            TIME_ATTACK_SECONDS, HIT_A, HIT_B, BASE_SPEED, JUMP_VELOCITY, SPEED_INCREASE, list(GAME_MODES),
+            {k: [v.gap, v.spacing, v.speed_delta, v.gravity, v.ramp, v.swing_chance] for k, v in DIFFICULTIES.items()},
+            types,
+        ],
+        sort_keys=True, default=str,
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()[:10]
+
+
 def load_powerup_types(assets_dir: Optional[str]) -> list[dict[str, Any]]:
     """Load powerup definitions from ``assets/powerups.json`` (or defaults)."""
     if assets_dir:

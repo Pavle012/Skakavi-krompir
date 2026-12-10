@@ -3,6 +3,5 @@ pygame-ce==2.5.8
 pymunk==7.4.0
 requests==2.34.2
 Pillow==13.0.0
-websocket-client==1.9.2
 pypresence==4.6.2
 pyperclip

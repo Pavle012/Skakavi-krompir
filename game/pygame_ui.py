@@ -7,6 +7,9 @@ coordinates from ``display.events()`` / ``display.mouse_pos()`` are logical.
 
 from __future__ import annotations
 
+import contextlib
+import math
+
 import pygame
 
 from game import display, fonts, fx
@@ -75,6 +78,46 @@ def draw_button(surface, rect, label, color, hover_color, hover_t=0.0, size=18, 
     blit_center(surface, font(size).render(label, True, text_color), rect.center)
 
 
+FOCUS_COLOR = (255, 255, 255)
+FOCUS_GLOW = (120, 200, 255)
+
+
+@contextlib.contextmanager
+def key_repeat(delay: int = 350, interval: int = 55):
+    """Held keys repeat while a menu is open (so holding an arrow scrolls); always switched off again."""
+    pygame.key.set_repeat(delay, interval)
+    try:
+        yield
+    finally:
+        try:
+            pygame.key.set_repeat()
+        except pygame.error:  # pygame was shut down while the menu was open (e.g. the Exit button)
+            pass
+
+
+def draw_focus(surface, rect, radius=12, markers=False):
+    """A clearly visible, softly pulsing focus ring around ``rect`` (optionally with ``>`` ``<`` markers)."""
+    t = pygame.time.get_ticks() / 1000
+    pulse = 0.5 + 0.5 * math.sin(t * 6)
+    pad = 3 + int(pulse * 2)
+    ring = rect.inflate(pad * 2, pad * 2)
+    glow = pygame.Surface((ring.w + 16, ring.h + 16), pygame.SRCALPHA)
+    pygame.draw.rect(glow, (*FOCUS_GLOW, 70 + int(60 * pulse)), glow.get_rect(), width=8, border_radius=radius + 4)
+    surface.blit(glow, (ring.x - 8, ring.y - 8))
+    pygame.draw.rect(surface, FOCUS_COLOR, ring, width=3, border_radius=radius)
+    if markers:
+        bob = int(pulse * 4)
+        cy, size = rect.centery, 9
+        left, right = rect.left - 16 - bob, rect.right + 16 + bob
+        pygame.draw.polygon(surface, FOCUS_COLOR, [(left - size, cy - size), (left - size, cy + size), (left + 2, cy)])
+        pygame.draw.polygon(surface, FOCUS_COLOR, [(right + size, cy - size), (right + size, cy + size), (right - 2, cy)])
+
+
+def union_rect(rects):
+    rects = list(rects)
+    return rects[0].unionall(rects[1:]) if len(rects) > 1 else rects[0]
+
+
 def pick_file(title="Select File", filetypes=(("All files", "*.*"),)):
     """Open a native OS file-picker dialog. Returns the path or ''."""
     try:
@@ -100,6 +143,11 @@ def _blink(timer_ms: float) -> bool:
 # ---------------------------------------------------------------------------
 def draw_text_input(title, prompt, default="", password=False, max_len=64, hint=None):
     """Blocking text-entry dialog. Returns the text, or None if cancelled."""
+    with key_repeat():
+        return _text_input(title, prompt, default, password, max_len, hint)
+
+
+def _text_input(title, prompt, default, password, max_len, hint):
     screen = get_screen()
     sw, _sh = screen.get_size()
     box_rect = center_box(screen, min(560, sw - 60), 240)
@@ -158,14 +206,21 @@ def draw_text_input(title, prompt, default="", password=False, max_len=64, hint=
 # ---------------------------------------------------------------------------
 def draw_scrollable_list(title, rows, columns, action_buttons_per_row=None, close_label=None,
                          extra_info=None, footer_buttons=None):
-    """Show a scrollable table dialog.
+    """Show a scrollable table dialog (mouse or keyboard).
 
     ``action_buttons_per_row``: list of dicts (label/color/hover/value) drawn on each row.
     ``footer_buttons``: list of dicts drawn next to the close button.
 
-    Returns ``(row_index, value)`` for a row button, ``("footer", value)`` for a
-    footer button, or ``None`` when closed.
+    Keyboard: Up/Down (and PageUp/PageDown/Home/End) pick a row, Left/Right pick a button of that row or of the
+    footer, Down past the last row (or Tab) moves to the footer, Enter activates, Escape closes.
+
+    Returns ``(row_index, value)`` for a row button, ``("footer", value)`` for a footer button, or ``None``.
     """
+    with key_repeat():
+        return _scrollable_list(title, rows, columns, action_buttons_per_row, close_label, extra_info, footer_buttons)
+
+
+def _scrollable_list(title, rows, columns, action_buttons_per_row, close_label, extra_info, footer_buttons):
     screen = get_screen()
     sw, sh = screen.get_size()
     background = screen.copy()
@@ -190,6 +245,7 @@ def draw_scrollable_list(title, rows, columns, action_buttons_per_row=None, clos
     list_area_h = box_rect.bottom - CLOSE_BTN_H - list_top
     list_rect = pygame.Rect(box_rect.x, list_top, box_rect.w, list_area_h)
     max_scroll = max(0, num_rows * ROW_H - list_area_h)
+    page = max(1, list_area_h // ROW_H - 1)
 
     def row_button_rect(row_y, j):
         bx = box_rect.right - PADDING - btn_area_w + j * (BTN_W + BTN_GAP)
@@ -207,11 +263,37 @@ def draw_scrollable_list(title, rows, columns, action_buttons_per_row=None, clos
     popin = fx.PopIn()
     hover = fx.HoverAnim()
     scroll_offset = 0
+    zone = "rows" if num_rows else "footer"   # which group the keyboard focus is in
+    sel_row, sel_btn = 0, 0                   # focused row / its focused action button
+    sel_footer = 0 if footer else len(footer_rects) - 1
+    last_mouse = display.mouse_pos()
+
+    def reveal(row):
+        nonlocal scroll_offset
+        top = row * ROW_H
+        if top < scroll_offset:
+            scroll_offset = top
+        elif top + ROW_H > scroll_offset + list_area_h:
+            scroll_offset = top + ROW_H - list_area_h
+        scroll_offset = max(0, min(max_scroll, scroll_offset))
 
     while True:
         screen = display.canvas()
         dt = clock.get_time() / 1000
         mouse = display.mouse_pos()
+        if mouse != last_mouse:  # the mouse moves the focus too, so both inputs always agree
+            last_mouse = mouse
+            if list_rect.collidepoint(mouse) and num_rows:
+                hovered = (mouse[1] - list_top + scroll_offset) // ROW_H
+                if 0 <= hovered < num_rows:
+                    zone, sel_row = "rows", hovered
+                    for j in range(len(btn_defs)):
+                        if row_button_rect(list_top + hovered * ROW_H - scroll_offset, j).collidepoint(mouse):
+                            sel_btn = j
+            for idx, r in enumerate(footer_rects):
+                if r.collidepoint(mouse):
+                    zone, sel_footer = "footer", idx
+
         screen.blit(background, (0, 0))
         dim_overlay(screen)
         draw_rounded_rect(screen, (28, 28, 42), box_rect, radius=16, border=2, border_color=(100, 100, 160))
@@ -236,22 +318,27 @@ def draw_scrollable_list(title, rows, columns, action_buttons_per_row=None, clos
             if ry + ROW_H < list_rect.top or ry > list_rect.bottom:
                 continue
             row_rect = pygame.Rect(content_x, ry, content_w, ROW_H - 2)
-            if row_rect.collidepoint(mouse) and list_rect.collidepoint(mouse):
-                pygame.draw.rect(screen, (50, 50, 75), row_rect, border_radius=6)
+            focused = zone == "rows" and i == sel_row
+            if focused:
+                pygame.draw.rect(screen, (62, 74, 128), row_rect, border_radius=6)
+                pygame.draw.rect(screen, FOCUS_GLOW, (row_rect.x, row_rect.y + 4, 4, row_rect.h - 8), border_radius=2)
             elif i % 2 == 0:
                 pygame.draw.rect(screen, (35, 35, 52), row_rect, border_radius=6)
-            rx = content_x
+            rx = content_x + (8 if focused else 0)
             for col_val, cw in zip(row, col_widths):
-                cell = font(16).render(str(col_val), True, (220, 220, 220))
+                cell = font(16).render(str(col_val), True, (255, 255, 255) if focused else (220, 220, 220))
                 clip = pygame.Rect(0, 0, max(1, cw - 8), cell.get_height())
                 screen.blit(cell, (rx + 4, ry + (ROW_H - cell.get_height()) // 2), clip)
                 rx += cw
             for j, bdef in enumerate(btn_defs):
                 br = row_button_rect(ry, j)
-                h = hover.update(("row", i, j), br.collidepoint(mouse), dt)
+                is_sel = focused and j == sel_btn
+                h = hover.update(("row", i, j), is_sel, dt)
                 draw_rounded_rect(screen, fx.lerp_color(bdef.get("color", (60, 60, 60)),
                                                         bdef.get("hover", (80, 80, 80)), h), br, radius=6)
                 blit_center(screen, font(14).render(bdef["label"], True, (255, 255, 255)), br.center)
+                if is_sel:
+                    draw_focus(screen, br, radius=8)
         screen.set_clip(None)
 
         total_list_h = num_rows * ROW_H
@@ -260,12 +347,14 @@ def draw_scrollable_list(title, rows, columns, action_buttons_per_row=None, clos
             sb_y = y + int(scroll_offset / total_list_h * list_area_h)
             pygame.draw.rect(screen, (100, 100, 140), (box_rect.right - 10, sb_y, 6, sb_h), border_radius=3)
 
-        for idx, fb in enumerate(footer):
-            r = footer_rects[idx]
-            h = hover.update(("footer", idx), r.collidepoint(mouse), dt)
-            draw_button(screen, r, fb["label"], fb.get("color", (52, 80, 160)), fb.get("hover", (70, 100, 190)), h, 16)
-        h = hover.update("close", close_rect.collidepoint(mouse), dt)
-        draw_button(screen, close_rect, close_label, (110, 40, 40), (150, 60, 50), h, 16)
+        labels = [(fb["label"], fb.get("color", (52, 80, 160)), fb.get("hover", (70, 100, 190))) for fb in footer]
+        labels.append((close_label, (110, 40, 40), (150, 60, 50)))
+        for idx, (label, color, hover_color) in enumerate(labels):
+            is_sel = zone == "footer" and idx == sel_footer
+            h = hover.update(("footer", idx), is_sel, dt)
+            draw_button(screen, footer_rects[idx], label, color, hover_color, h, 16)
+            if is_sel:
+                draw_focus(screen, footer_rects[idx], radius=10)
 
         popin.apply(screen)
         display.present()
@@ -274,11 +363,9 @@ def draw_scrollable_list(title, rows, columns, action_buttons_per_row=None, clos
         for event in display.events():
             if event.type == pygame.QUIT:
                 return None
-            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-                return None
             if event.type == pygame.MOUSEWHEEL:
                 scroll_offset = max(0, min(max_scroll, scroll_offset - event.y * ROW_H * 2))
-            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 if close_rect.collidepoint(event.pos):
                     return None
                 for idx, fb in enumerate(footer):
@@ -290,6 +377,48 @@ def draw_scrollable_list(title, rows, columns, action_buttons_per_row=None, clos
                         for j, bdef in enumerate(btn_defs):
                             if row_button_rect(ry, j).collidepoint(event.pos):
                                 return (i, bdef["value"])
+            elif event.type == pygame.KEYDOWN:
+                key = event.key
+                if key == pygame.K_ESCAPE:
+                    return None
+                if key == pygame.K_TAB:
+                    if num_rows:
+                        zone = "footer" if zone == "rows" else "rows"
+                        if zone == "rows":
+                            reveal(sel_row)
+                elif zone == "rows":
+                    if key == pygame.K_UP:
+                        sel_row = max(0, sel_row - 1)
+                    elif key == pygame.K_DOWN:
+                        if sel_row < num_rows - 1:
+                            sel_row += 1
+                        else:
+                            zone = "footer"
+                    elif key == pygame.K_PAGEUP:
+                        sel_row = max(0, sel_row - page)
+                    elif key == pygame.K_PAGEDOWN:
+                        sel_row = min(num_rows - 1, sel_row + page)
+                    elif key == pygame.K_HOME:
+                        sel_row = 0
+                    elif key == pygame.K_END:
+                        sel_row = num_rows - 1
+                    elif key == pygame.K_LEFT:
+                        sel_btn = max(0, sel_btn - 1)
+                    elif key == pygame.K_RIGHT:
+                        sel_btn = min(len(btn_defs) - 1, sel_btn + 1) if btn_defs else 0
+                    elif key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE) and btn_defs:
+                        return (sel_row, btn_defs[sel_btn]["value"])
+                    reveal(sel_row)
+                else:  # footer
+                    if key == pygame.K_LEFT:
+                        sel_footer = max(0, sel_footer - 1)
+                    elif key == pygame.K_RIGHT:
+                        sel_footer = min(len(footer_rects) - 1, sel_footer + 1)
+                    elif key == pygame.K_UP and num_rows:
+                        zone = "rows"
+                        reveal(sel_row)
+                    elif key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                        return None if sel_footer == len(footer_rects) - 1 else ("footer", footer[sel_footer]["value"])
 
 
 # ---------------------------------------------------------------------------
@@ -330,12 +459,48 @@ def _arrow(screen, rect, glyph, mouse, val_font):
     blit_center(screen, val_font.render(glyph, True, (255, 255, 255)), rect.center)
 
 
+def _adjust(d, values, direction):
+    """Change one settings row by a single step (``direction`` -1 or +1); shared by mouse and keyboard."""
+    key, kind = d.get("key"), d["type"]
+    val = values.get(key)
+    if kind == "bool":
+        values[key] = str(not _is_true(val))
+    elif kind == "select":
+        options = d.get("options", [])
+        if options:
+            idx = options.index(val) if val in options else 0
+            values[key] = options[(idx + direction) % len(options)]
+    elif kind in ("int", "float"):
+        step, lo, hi = d.get("step", 1), d.get("min", 0), d.get("max", 9999)
+        try:
+            num = float(val) if kind == "float" else int(float(val))
+        except (TypeError, ValueError):
+            num = d.get("default", 0)
+        num = max(lo, min(hi, num + direction * step))
+        values[key] = str(int(num) if kind == "int" else round(num, 3))
+    elif kind == "slider":
+        lo, hi = d.get("min", 0.0), d.get("max", 1.0)
+        try:
+            cur = float(val)
+        except (TypeError, ValueError):
+            cur = lo
+        values[key] = str(round(max(lo, min(hi, cur + direction * (hi - lo) / 20)), 3))
+
+
 def draw_settings_screen(settings_defs, current_values):
     """Settings dialog. ``current_values`` (str -> str) is modified in place and returned.
 
-    Row types: section, int, float, select (with optional ``labels`` mapping),
-    bool, slider, action, key (click, then press the new key).
+    Row types: section, int, float, select (with optional ``labels`` mapping), bool, slider, action,
+    key (click/Enter, then press the new key).
+
+    Keyboard: Up/Down (PageUp/PageDown/Home/End) pick a row, Left/Right change its value, Enter toggles a
+    switch, runs an action or starts key capture, Escape closes.
     """
+    with key_repeat():
+        return _settings_screen(settings_defs, current_values)
+
+
+def _settings_screen(settings_defs, current_values):
     screen = get_screen()
     sw, sh = screen.get_size()
     background = screen.copy()
@@ -359,10 +524,44 @@ def draw_settings_screen(settings_defs, current_values):
     popin = fx.PopIn()
     close_rect = pygame.Rect(box_rect.centerx - 80, bottom + 10, 160, 34)
 
+    focusable = [i for i, d in enumerate(settings_defs) if d["type"] != "section"]
+    focus = focusable[0] if focusable else -1   # index into settings_defs, or -2 for the Close button
+    last_mouse = display.mouse_pos()
+
+    def row_top(index):
+        return sum(heights[:index])
+
+    def reveal(index):
+        nonlocal scroll_offset
+        if index < 0:
+            return
+        y0 = row_top(index)
+        if index == focusable[0] and y0 > 0:  # the first row: show its section heading too
+            y0 = 0
+        if y0 < scroll_offset:
+            scroll_offset = y0
+        elif y0 + heights[index] > scroll_offset + area_h:
+            scroll_offset = y0 + heights[index] - area_h
+        scroll_offset = max(0, min(max_scroll, scroll_offset))
+
+    def move(delta):
+        nonlocal focus
+        if focus == -2:
+            if delta < 0 and focusable:
+                focus = focusable[-1]
+            return
+        pos = focusable.index(focus)
+        new = pos + delta
+        if new >= len(focusable):
+            focus = -2
+        else:
+            focus = focusable[max(0, new)]
+        reveal(focus)
+
     def layout():
         y = top - scroll_offset
-        for d, h in zip(settings_defs, heights):
-            yield d, y, h, pygame.Rect(box_rect.x + PADDING, y, box_w - PADDING * 2, h)
+        for index, (d, h) in enumerate(zip(settings_defs, heights)):
+            yield index, d, y, h, pygame.Rect(box_rect.x + PADDING, y, box_w - PADDING * 2, h)
             y += h
 
     def display_value(d, val):
@@ -373,6 +572,14 @@ def draw_settings_screen(settings_defs, current_values):
     while True:
         screen = display.canvas()
         mouse = display.mouse_pos()
+        if mouse != last_mouse:  # moving the mouse over a row focuses it
+            last_mouse = mouse
+            if list_rect.collidepoint(mouse):
+                for index, d, iy, h, _ in layout():
+                    if d["type"] != "section" and iy <= mouse[1] < iy + h:
+                        focus = index
+            elif close_rect.collidepoint(mouse):
+                focus = -2
         screen.blit(background, (0, 0))
         dim_overlay(screen)
         draw_rounded_rect(screen, (28, 28, 42), box_rect, radius=16, border=2, border_color=(100, 100, 160))
@@ -380,7 +587,7 @@ def draw_settings_screen(settings_defs, current_values):
                     (box_rect.centerx, box_rect.y + 34))
 
         screen.set_clip(list_rect.clip(screen.get_rect()))
-        for d, iy, h, item_rect in layout():
+        for index, d, iy, h, item_rect in layout():
             kind = d["type"]
             if iy + h < top or iy > bottom:
                 continue
@@ -391,11 +598,13 @@ def draw_settings_screen(settings_defs, current_values):
                                  (item_rect.right, iy + _SECTION_H - 4), 1)
                 continue
 
+            focused = index == focus
             row_rect = pygame.Rect(box_rect.x + 8, iy + 3, box_w - 16, h - 6)
-            if kind != "slider" and row_rect.collidepoint(mouse) and list_rect.collidepoint(mouse):
-                pygame.draw.rect(screen, (45, 45, 65), row_rect, border_radius=6)
-            lbl = font(20).render(d["label"], True, (210, 210, 210))
-            screen.blit(lbl, (item_rect.x, iy + (_ITEM_H - lbl.get_height()) // 2))
+            if focused:
+                pygame.draw.rect(screen, (50, 58, 105), row_rect, border_radius=6)
+                pygame.draw.rect(screen, FOCUS_GLOW, (row_rect.x, row_rect.y + 5, 4, row_rect.h - 10), border_radius=2)
+            lbl = font(20).render(d["label"], True, (255, 255, 255) if focused else (210, 210, 210))
+            screen.blit(lbl, (item_rect.x + (4 if focused else 0), iy + (_ITEM_H - lbl.get_height()) // 2))
 
             key = d.get("key")
             val = current_values.get(key) if key else None
@@ -432,19 +641,20 @@ def draw_settings_screen(settings_defs, current_values):
                     shown = f"{float(val):.2f}"
                 except (TypeError, ValueError):
                     shown = "?"
-                screen.blit(val_font.render(shown, True, (220, 220, 100)),
-                            (sl.x - 52, iy + (_ITEM_H - 20) // 2))
+                screen.blit(val_font.render(shown, True, (220, 220, 100)), (sl.x - 52, iy + (_ITEM_H - 20) // 2))
             elif kind == "action":
                 r = rects["action"]
-                pygame.draw.rect(screen, (70, 70, 130) if r.collidepoint(mouse) else (50, 50, 100), r, border_radius=8)
+                pygame.draw.rect(screen, (70, 70, 130) if focused else (50, 50, 100), r, border_radius=8)
                 blit_center(screen, font(16).render(d.get("btn_label", "…"), True, (255, 255, 255)), r.center)
             elif kind == "key":
                 r = rects["key"]
                 waiting = capturing == key
-                pygame.draw.rect(screen, (150, 110, 40) if waiting else
-                                 ((70, 70, 130) if r.collidepoint(mouse) else (50, 50, 100)), r, border_radius=8)
+                pygame.draw.rect(screen, (150, 110, 40) if waiting else ((70, 70, 130) if focused else (50, 50, 100)),
+                                 r, border_radius=8)
                 label = t("settings.press_key") if waiting else str(val).upper()
                 blit_center(screen, font(16).render(label, True, (255, 255, 255)), r.center)
+            if focused and rects:
+                draw_focus(screen, union_rect(rects.values()).inflate(6, 4), radius=10)
         screen.set_clip(None)
 
         if total_h > area_h:
@@ -453,7 +663,9 @@ def draw_settings_screen(settings_defs, current_values):
             pygame.draw.rect(screen, (100, 100, 140), (box_rect.right - 10, sb_y, 6, sb_h), border_radius=3)
 
         draw_button(screen, close_rect, t("common.close"), (110, 40, 40), (150, 60, 50),
-                    1.0 if close_rect.collidepoint(mouse) else 0.0, 16)
+                    1.0 if focus == -2 else 0.0, 16)
+        if focus == -2:
+            draw_focus(screen, close_rect, radius=10)
 
         popin.apply(screen)
         display.present()
@@ -463,19 +675,48 @@ def draw_settings_screen(settings_defs, current_values):
             if event.type == pygame.QUIT:
                 return current_values
             if event.type == pygame.KEYDOWN:
+                key = event.key
                 if capturing:
-                    if event.key != pygame.K_ESCAPE:
-                        current_values[capturing] = pygame.key.name(event.key)
+                    if key != pygame.K_ESCAPE:
+                        current_values[capturing] = pygame.key.name(key)
                     capturing = None
                     continue
-                if event.key == pygame.K_ESCAPE:
+                if key == pygame.K_ESCAPE:
                     return current_values
+                if key == pygame.K_UP:
+                    move(-1)
+                elif key in (pygame.K_DOWN, pygame.K_TAB):
+                    move(-1 if event.mod & pygame.KMOD_SHIFT and key == pygame.K_TAB else 1)
+                elif key == pygame.K_PAGEUP:
+                    move(-6)
+                elif key == pygame.K_PAGEDOWN:
+                    move(6)
+                elif key == pygame.K_HOME:
+                    focus = focusable[0]
+                    reveal(focus)
+                elif key == pygame.K_END:
+                    focus = -2
+                elif focus == -2:
+                    if key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                        return current_values
+                elif key in (pygame.K_LEFT, pygame.K_RIGHT) and focus >= 0:
+                    d = settings_defs[focus]
+                    if d["type"] in ("bool", "select", "int", "float", "slider"):
+                        _adjust(d, current_values, -1 if key == pygame.K_LEFT else 1)
+                elif key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE) and focus >= 0:
+                    d = settings_defs[focus]
+                    if d["type"] in ("bool", "select"):
+                        _adjust(d, current_values, 1)
+                    elif d["type"] == "action" and d.get("action"):
+                        d["action"]()
+                    elif d["type"] == "key":
+                        capturing = d.get("key")
             if event.type == pygame.MOUSEWHEEL:
                 scroll_offset = max(0, min(max_scroll, scroll_offset - event.y * _ITEM_H * 2))
             if event.type == pygame.MOUSEBUTTONUP and event.button == 1:
                 dragging = None
             if event.type == pygame.MOUSEMOTION and dragging:
-                for d, _iy, _h, item_rect in layout():
+                for _i, d, _iy, _h, item_rect in layout():
                     if d.get("key") == dragging:
                         _update_slider(d, current_values, event.pos, _control_rects(d, item_rect)["slider"])
                         break
@@ -486,35 +727,20 @@ def draw_settings_screen(settings_defs, current_values):
             capturing = None
             if not list_rect.collidepoint(event.pos):
                 continue
-            for d, iy, h, item_rect in layout():
+            for index, d, iy, h, item_rect in layout():
                 kind = d["type"]
                 if kind == "section" or iy + h < top or iy > bottom:
                     continue
+                focus = index if iy <= event.pos[1] < iy + h else focus
                 key = d.get("key")
-                val = current_values.get(key) if key else None
                 rects = _control_rects(d, item_rect)
                 if kind == "bool" and rects["toggle"].collidepoint(event.pos):
-                    current_values[key] = str(not _is_true(val))
-                elif kind == "select":
-                    options = d.get("options", [])
-                    idx = options.index(val) if val in options else 0
-                    if options and rects["left"].collidepoint(event.pos):
-                        current_values[key] = options[(idx - 1) % len(options)]
-                    elif options and rects["right"].collidepoint(event.pos):
-                        current_values[key] = options[(idx + 1) % len(options)]
-                elif kind in ("int", "float"):
-                    step, lo, hi = d.get("step", 1), d.get("min", 0), d.get("max", 9999)
-                    try:
-                        num = float(val) if kind == "float" else int(float(val))
-                    except (TypeError, ValueError):
-                        num = d.get("default", 0)
+                    _adjust(d, current_values, 1)
+                elif kind in ("select", "int", "float"):
                     if rects["left"].collidepoint(event.pos):
-                        num = max(lo, num - step)
+                        _adjust(d, current_values, -1)
                     elif rects["right"].collidepoint(event.pos):
-                        num = min(hi, num + step)
-                    else:
-                        continue
-                    current_values[key] = str(int(num) if kind == "int" else round(num, 3))
+                        _adjust(d, current_values, 1)
                 elif kind == "slider" and rects["slider"].collidepoint(event.pos):
                     dragging = key
                     _update_slider(d, current_values, event.pos, rects["slider"])
