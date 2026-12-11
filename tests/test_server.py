@@ -218,6 +218,70 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.client.post("/multiplayer/sessions/end", json={"session_id": sid, "admin_key": key}).status_code, 200)
         self.assertNotIn(sid, self.server.multiplayer_sessions)
 
+    def test_multiplayer_dist_skins_ready_and_kick(self):
+        import base64
+        import struct
+        import time
+        r = self.client.post("/multiplayer/sessions", json={"owner": "hosty", "host_name": "h"})
+        sid, key = r.json()["session_id"], r.json()["admin_key"]
+
+        def png(w=8, h=8, size=60):
+            head = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", w, h) + b"\x08\x06\x00\x00\x00"
+            return base64.b64encode(head + b"\x00" * (size - len(head))).decode()
+
+        def drain(ws, kind, limit=40):
+            for _ in range(limit):
+                msg = ws.receive_json()
+                if msg["type"] == kind:
+                    return msg
+            self.fail(f"no {kind} packet")
+
+        with self.client.websocket_connect(f"/multiplayer/ws/{sid}") as host, \
+                self.client.websocket_connect(f"/multiplayer/ws/{sid}") as guest:
+            host_id = host.receive_json()["id"]
+            guest_id = guest.receive_json()["id"]
+            host.send_json({"type": "join", "name": "hosty", "admin_key": key})
+            guest.send_json({"type": "join", "name": "guesty"})
+            session = self.server.multiplayer_sessions[sid]
+            deadline = time.time() + 2
+            while time.time() < deadline and sum(1 for p in session.players.values() if p["name"] != "Unknown") < 2:
+                time.sleep(0.02)
+
+            # world distance is validated and relayed; a skin is only accepted as a small PNG
+            guest.send_json({"type": "update", "x": 100, "y": 200, "rot": 0, "alive": True, "score": 0, "dist": 1234.5})
+            guest.send_json({"type": "update", "x": 100, "y": 200, "rot": 0, "alive": True, "score": 0, "dist": 1e12})
+            guest.send_json({"type": "skin", "data": "not a png"})
+            guest.send_json({"type": "skin", "data": png(w=9999)})
+            guest.send_json({"type": "skin", "data": png()})
+            time.sleep(0.3)
+            self.assertEqual(session.players[guest_id]["dist"], 1234.5)
+            self.assertEqual(session.skins, {guest_id: png()})
+            self.assertEqual(drain(host, "skin"), {"type": "skin", "id": guest_id, "data": png()})
+
+            # not everyone ready -> no start; once the whole round is ready the next one starts
+            host.send_json({"type": "admin_start"})
+            drain(host, "start_game")
+            drain(guest, "start_game")
+            self.assertTrue(all(p["in_round"] for p in session.players.values()))
+            guest.send_json({"type": "update", "x": 100, "y": 200, "rot": 0, "alive": False, "score": 2, "dist": 900})
+            guest.send_json({"type": "ready", "ready": True})
+            time.sleep(0.2)
+            self.assertTrue(session.players[guest_id]["ready"])
+            host.send_json({"type": "ready", "ready": True})
+            drain(guest, "start_game")
+            self.assertEqual(session.players[guest_id]["dist"], -self.server.sim.START_SCROLL)
+
+            # only the host can kick
+            guest.send_json({"type": "admin_kick", "target_id": host_id})
+            time.sleep(0.2)
+            self.assertIn(host_id, session.players)
+            host.send_json({"type": "admin_kick", "target_id": guest_id})
+            self.assertEqual(drain(guest, "kicked")["type"], "kicked")
+            time.sleep(0.2)
+            self.assertNotIn(guest_id, session.players)
+            self.assertNotIn(guest_id, session.skins)
+        self.client.post("/multiplayer/sessions/end", json={"session_id": sid, "admin_key": key})
+
 
 if __name__ == "__main__":
     unittest.main()

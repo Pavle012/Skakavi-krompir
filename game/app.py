@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import math
 import os
 import sys
 import threading
@@ -20,6 +21,7 @@ from game import (
     display,
     fx,
     menus,
+    mpview,
     namecheck,
     options,
     particles,
@@ -60,6 +62,8 @@ class App:
         self.achievements: Optional[achievements.AchievementManager] = None
         self.potato: Optional[pygame.Surface] = None
         self.sprites: Optional[render.SpriteCache] = None
+        self.potato_png: Optional[bytes] = None            # our potato as a small PNG, sent to multiplayer lobbies
+        self.remote_skins: Optional[mpview.RemoteSkins] = None  # other players' potatoes
         self.menu_bg: Optional[fx.MenuBackground] = None
         self.powerup_types: list = []
         self.sounds: dict[str, Optional[pygame.mixer.Sound]] = {}
@@ -118,6 +122,13 @@ class App:
         self.potato = pygame.transform.smoothscale(image, (sim.SPRITE_W, sim.SPRITE_H))
         pygame.display.set_icon(self.potato)
         self.sprites = render.SpriteCache(self.potato)
+        self.potato_png = mpview.encode_skin(self.potato)
+        try:  # players who didn't send a skin are drawn with the bundled potato, never with ours
+            default = pygame.image.load(dependencies.resource_path("assets/potato.png")).convert_alpha()
+            default = pygame.transform.smoothscale(default, (sim.SPRITE_W, sim.SPRITE_H))
+        except (pygame.error, FileNotFoundError):
+            default = self.potato
+        self.remote_skins = mpview.RemoteSkins(render.SpriteCache(default))
 
     def _load_sounds(self) -> None:
         for stem in ("jump", "death", "score", "powerup"):
@@ -248,7 +259,10 @@ class App:
                 setup = self._next_setup(setup)
                 continue
             if outcome == "menu":
+                kicked = bool(self.mp_client and self.mp_client.was_kicked)
                 self.leave_multiplayer()
+                if kicked:
+                    menus.message(t("mp.title"), [t("mp.kicked")], error=True)
             return outcome
 
     def _next_setup(self, setup: RunSetup) -> RunSetup:
@@ -425,8 +439,13 @@ class App:
                 self.clock.tick(60)
         return True
 
+    def _mp_died(self, run: sim.Run) -> None:
+        """Bookkeeping when you die in multiplayer (the lobby keeps going; you spectate instead of a lose screen)."""
+        self.dump_status("Game over", run.points, "dead")
+        self.discord.update(t("presence.over"))
+        self.achievements.update_stat("high_score", run.points, incremental=False)
+
     def _lose_screen(self, setup: RunSetup, run: sim.Run, record_label: str, replay_data: dict) -> str:
-        mp = setup.multiplayer
         saved = [False]
         extra_lines = self.achievements.pop_unlocked()
 
@@ -437,23 +456,13 @@ class App:
         def on_leaderboard():
             scores.start_public(run.cfg.game_mode, run.cfg.difficulty, setup.day)
 
-        def on_stop_server():
-            self.leave_multiplayer()
-            return "menu"
-
-        buttons = []
-        if mp and self.mp_client:
-            buttons.append(menus.button(t("lose.ready"), pygame_ui.BTN_GREEN, lambda: self.mp_client.send_ready(True)))
-        elif not mp:
-            buttons.append(menus.button(t("lose.restart"), pygame_ui.BTN_GREEN, lambda: "restart"))
-        buttons.append(menus.button(t("pause.main_menu"), pygame_ui.BTN_BLUE, lambda: "menu"))
-        if not mp:
-            buttons.append(menus.button(t("lose.leaderboard"), pygame_ui.BTN_BLUE, on_leaderboard))
-        if not mp:
-            buttons.append(menus.button(t("lose.save_replay"), pygame_ui.BTN_PURPLE, on_save))
-        if self.mp_host:
-            buttons.append(menus.button(t("lose.stop_server"), pygame_ui.BTN_RED, on_stop_server))
-        buttons.append(menus.button(t("menu.quit"), pygame_ui.BTN_RED, lambda: "exit"))
+        buttons = [
+            menus.button(t("lose.restart"), pygame_ui.BTN_GREEN, lambda: "restart"),
+            menus.button(t("pause.main_menu"), pygame_ui.BTN_BLUE, lambda: "menu"),
+            menus.button(t("lose.leaderboard"), pygame_ui.BTN_BLUE, on_leaderboard),
+            menus.button(t("lose.save_replay"), pygame_ui.BTN_PURPLE, on_save),
+            menus.button(t("menu.quit"), pygame_ui.BTN_RED, lambda: "exit"),
+        ]
 
         def info():
             lines = [t("lose.score", points=run.points)]
@@ -466,15 +475,9 @@ class App:
             lines += [t("lose.achievement", title=title) for title in extra_lines[:2]]
             return lines
 
-        def mp_callback():
-            if mp and self.mp_client and self.mp_client.should_start_game:
-                self.mp_client.should_start_game = False
-                return "restart"
-            return None
-
         return menus.run_overlay(
             t("lose.title"), info, buttons, title_color=(255, 80, 80), on_esc=lambda: "menu",
-            on_enter=(lambda: "restart") if not mp else None, per_frame=mp_callback,
+            on_enter=lambda: "restart",
         )
 
     # ------------------------------------------------------------------
@@ -513,6 +516,10 @@ class App:
         celebration: Optional[fx.RecordCelebration] = None
         record_kind: Optional[str] = None
         dying = False
+        spectating = False          # multiplayer: after the death animation you watch the others
+        spec_run: Optional[sim.Run] = None
+        spec_target: Optional[str] = None
+        spec_hits = mpview.Hits()
         acc = 0.0
         jump_latch = False
         run_started = time.perf_counter()
@@ -548,12 +555,101 @@ class App:
                 celebration.oy = oy
                 celebration.draw(canvas)
 
+        def remote_players(followed: Optional[str] = None) -> list:
+            """Everyone else who is in the round, each with their own potato, at their place in the world."""
+            client = self.mp_client
+            out = []
+            for pid, p in list(client.remote_players.items()):
+                if p["alive"] and p["in_round"]:
+                    out.append(render.RemotePlayer(
+                        p["name"], p["curr_dist"], p["curr_y"], p["curr_rot"],
+                        sprites=self.remote_skins.sprites(pid, client.skins.get(pid)), highlight=pid == followed))
+            return out
+
+        def alive_others() -> list[str]:
+            return [r["id"] for r in self.mp_client.roster() if not r["is_you"] and r["alive"] and r["in_round"]]
+
+        def toggle_ready() -> None:
+            me = next((r for r in self.mp_client.roster() if r["is_you"]), {})
+            self.mp_client.send_ready(not me.get("ready", False))
+
+        def cycle_target(step: int) -> None:
+            nonlocal spec_target
+            ids = alive_others()
+            if ids:
+                spec_target = ids[((ids.index(spec_target) if spec_target in ids else -1) + step) % len(ids)]
+
+        def spectator_event(event) -> Optional[str]:
+            """Keys and clicks while you are dead in multiplayer; returns ``"menu"`` to leave."""
+            nonlocal spec_target
+            client = self.mp_client
+            if not client:
+                return None
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    return "menu"
+                if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    toggle_ready()
+                elif event.key in (pygame.K_LEFT, pygame.K_a):
+                    cycle_target(-1)
+                elif event.key in (pygame.K_RIGHT, pygame.K_d):
+                    cycle_target(1)
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for key, rect in spec_hits.buttons.items():
+                    if rect.collidepoint(event.pos):
+                        if key == "ready":
+                            toggle_ready()
+                        elif key == "start":
+                            client.admin_start()
+                        elif key == "leave":
+                            return "menu"
+                        return None
+                if client.is_admin:
+                    for pid, rect in spec_hits.kick.items():
+                        if rect.collidepoint(event.pos):
+                            client.admin_kick(pid)
+                            return None
+                for pid, rect in spec_hits.rows.items():
+                    if rect.collidepoint(event.pos):
+                        spec_target = pid
+                        return None
+            return None
+
+        def draw_spectator() -> None:
+            """The world from an alive player's point of view, with the list and a small menu in the corners."""
+            nonlocal spec_target, spec_hits
+            client = self.mp_client
+            roster = client.roster()
+            ids = alive_others()
+            if spec_target not in ids:  # the followed player died (or left): move on, or freeze if nobody is left
+                spec_target = ids[0] if ids else None
+            target = client.remote_players.get(spec_target) if spec_target else None
+            if target:  # same seed => same pipes; only the scroll position and height come from the followed player
+                spec_run.scroll = spec_run.prev_scroll = -target["curr_dist"]
+                spec_run.y = spec_run.prev_y = target["curr_y"]
+                spec_run.pipes_passed, spec_run.bonus_points = int(target["score"]), 0
+            draw_scene(render.View(
+                run=spec_run, alpha=1.0, sprites=self.sprites, pipe_color=pipe_color,
+                mode_label=t("mp.spectating", name=target["name"]) if target else t("mp.nobody_alive"),
+                remotes=remote_players(spec_target), hide_potato=True, time=time.perf_counter() - started_at))
+            canvas = display.canvas()
+            oy = display.field_offset(canvas.get_height())
+            mouse = display.mouse_pos()
+            me = next((r for r in roster if r["is_you"]), {})
+            status = [t("lose.score", points=run.points)]
+            if len(ids) > 1:
+                status.append(t("mp.switch_hint"))
+            hits = mpview.Hits()
+            mpview.draw_player_list(canvas, roster, oy, mouse=mouse, can_kick=client.is_admin, selectable=True,
+                                    followed_id=spec_target, hits=hits)
+            mpview.draw_spectator_panel(canvas, oy, status=status, my_ready=bool(me.get("ready")),
+                                        is_host=client.is_admin, mouse=mouse, hits=hits)
+            spec_hits = hits
+
         def build_view(alpha: float) -> render.View:
             remotes = []
             if mp and self.mp_client:
-                self.mp_client.update_interpolation()
-                remotes = [render.RemotePlayer(p["name"], p["curr_x"], p["curr_y"], p["curr_rot"])
-                           for p in self.mp_client.remote_players.values() if p["alive"]]
+                remotes = remote_players()
             info = None
             if replay:
                 info = {"paused": replay_paused, "speed": replay_speed, "frame": run.steps,
@@ -562,7 +658,7 @@ class App:
             return render.View(
                 run=run, alpha=alpha, sprites=self.sprites, pipe_color=pipe_color, mode_label=mode_label,
                 particles=fx_particles, texts=texts, ghost=ghost, ghost_label=t("ghost.label"), remotes=remotes,
-                hide_potato=dying, replay_info=info, hint=jump_hint if show_hint else "",
+                self_label=t("mp.you") if mp else "", hide_potato=dying, replay_info=info, hint=jump_hint if show_hint else "",
                 record_banner=best_banner(), powerfx=fx_power, time=time.perf_counter() - started_at,
             )
 
@@ -632,6 +728,10 @@ class App:
             for event in display.events():
                 if event.type == pygame.QUIT:
                     return "exit"
+                if spectating:
+                    outcome = spectator_event(event)
+                    if outcome:
+                        return outcome
                 if replay and event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                     cv = display.canvas()
                     bar_y = sim.HEIGHT - 50 + display.field_offset(cv.get_height())
@@ -681,7 +781,9 @@ class App:
                 if self.mp_client.connection_error or self.mp_client.was_kicked:
                     return "menu"
                 spin = (pygame.time.get_ticks() // 5) % 360 if dying else run.angle
-                self.mp_client.send_update(sim.PLAYER_X, run.y, spin, not dying, run.points)
+                self.mp_client.update_interpolation(1 - math.exp(-dt * 20))
+                self.remote_skins.forget_missing(set(self.mp_client.remote_players))
+                self.mp_client.send_update(sim.PLAYER_X, run.y, spin, not dying, run.points, dist=-run.scroll)
 
             if not dying:
                 if replay:
@@ -717,13 +819,27 @@ class App:
             fx_power.update(dt, run)
             texts[:] = [ft for ft in texts if ft.update(dt)]
 
-            alpha = 1.0 if (dying or (replay and replay_paused)) else min(1.0, acc / sim.STEP)
-            draw_scene(build_view(alpha))
+            if spectating:
+                draw_spectator()
+            else:
+                alpha = 1.0 if (dying or (replay and replay_paused)) else min(1.0, acc / sim.STEP)
+                draw_scene(build_view(alpha))
+                if mp and self.mp_client:
+                    cv = display.canvas()
+                    mpview.draw_player_list(cv, self.mp_client.roster(), display.field_offset(cv.get_height()))
             display.present()
 
             finished = (tumble and tumble.finished) or (celebration and celebration.finished)
-            if dying and finished:
-                return self._finish_run(setup, run, inputs, record_kind)
+            if dying and finished and not spectating:
+                if mp and self.mp_client:
+                    spectating = True
+                    tumble = celebration = None
+                    spec_run = sim.Run(cfg, self.powerup_types)
+                    spec_run.scroll = spec_run.prev_scroll = run.scroll  # start where you died, then follow someone
+                    spec_run.y = spec_run.prev_y = run.y
+                    self._mp_died(run)
+                else:
+                    return self._finish_run(setup, run, inputs, record_kind)
 
     def _finish_run(self, setup: RunSetup, run: sim.Run, inputs: list[int], record_kind: Optional[str]) -> str:
         """After the death animation: store the score, submit it and show the end screen."""

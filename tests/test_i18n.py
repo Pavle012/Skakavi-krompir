@@ -14,6 +14,7 @@ DYNAMIC_KEYS = (
     + [f"name.err_{n}" for n in ("password", "rate", "exists", "invalid", "server")]
     + ["friends.accepted", "friends.rejected", "friends.action_failed"]
     + [f"settings.upload_{n}" for n in ("jump", "death", "score", "powerup", "music")]
+    + [f"mp.state_{n}" for n in ("lobby", "alive", "dead", "ready")]
 )
 
 

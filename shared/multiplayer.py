@@ -2,9 +2,13 @@
 
 Lobbies live on the online service (``server.py``): a host creates a session and
 receives an *admin key*; every player connects over a WebSocket.  The server
-relays player state (position, rotation, alive, score) at up to 30 Hz.
+relays player state (world distance, height, rotation, alive, ready, score) at up to 30 Hz.  Everyone plays the
+same seeded world on their own, so a player is drawn at their real distance along it; that way a speed boost makes
+somebody pull ahead instead of making them drift out of sync.  Potato skins are tiny PNGs that are sent once, not
+in every state update.
 """
 
+import base64
 import json
 import threading
 import time
@@ -13,6 +17,16 @@ from typing import Optional
 from shared import friends_client, wsclient
 
 SEND_INTERVAL = 1 / 30  # state updates are throttled to 30 Hz
+MAX_SKIN_BYTES = 30000  # keep in sync with server.MAX_SKIN_BYTES
+
+
+def player_state(player: dict) -> str:
+    """``"lobby"`` (waiting for a round), ``"ready"``, ``"alive"`` or ``"dead"``."""
+    if player.get("ready"):
+        return "ready"
+    if not player.get("in_round"):
+        return "lobby"
+    return "alive" if player.get("alive") else "dead"
 
 
 class SessionHost:
@@ -55,6 +69,9 @@ class GameClient:
         self.client_id: Optional[str] = None
         self.current_seed: Optional[int] = None
         self.remote_players: dict[str, dict] = {}
+        self.self_state: dict = {}
+        self.skin_png: Optional[bytes] = None      # our own potato, sent after joining (set before connect())
+        self.skins: dict[str, bytes] = {}          # other players' potatoes (PNG bytes), by player id
 
         # Event flags polled by the main thread
         self.should_start_game = False
@@ -72,6 +89,7 @@ class GameClient:
             if self.admin_key:
                 join["admin_key"] = self.admin_key
             self.send(join)
+            self.send_skin()
             return True
         except Exception as exc:
             print(f"[Client] Connection failed: {exc}")
@@ -103,20 +121,34 @@ class GameClient:
             for p in packet.get("players", []):
                 p_id = p["id"]
                 active_ids.append(p_id)
+                dist = p.get("dist", 0.0)
+                info = {"name": p["name"], "alive": p["alive"], "score": p["score"], "ready": p["ready"],
+                        "in_round": p.get("in_round", True), "is_admin": p.get("is_admin", False)}
                 if p_id == self.client_id:
+                    self.self_state = {**info, "id": p_id}
                     continue
                 rp = self.remote_players.get(p_id)
                 if rp is None:
                     self.remote_players[p_id] = {
-                        "name": p["name"], "alive": p["alive"], "score": p["score"], "ready": p["ready"],
-                        "target_x": p["x"], "target_y": p["y"], "target_rot": p["rot"],
-                        "curr_x": p["x"], "curr_y": p["y"], "curr_rot": p["rot"],
+                        **info, "id": p_id,
+                        "target_x": p["x"], "target_y": p["y"], "target_rot": p["rot"], "target_dist": dist,
+                        "curr_x": p["x"], "curr_y": p["y"], "curr_rot": p["rot"], "curr_dist": dist,
                     }
                 else:
-                    rp.update(name=p["name"], alive=p["alive"], score=p["score"], ready=p["ready"],
-                              target_x=p["x"], target_y=p["y"], target_rot=p["rot"])
+                    rp.update(info, target_x=p["x"], target_y=p["y"], target_rot=p["rot"], target_dist=dist)
+                    if not rp["in_round"]:
+                        rp["curr_dist"] = dist
             for pid in [pid for pid in self.remote_players if pid not in active_ids]:
-                del self.remote_players[pid]
+                self.remote_players.pop(pid, None)
+            for pid in [pid for pid in self.skins if pid not in active_ids]:
+                self.skins.pop(pid, None)
+        elif p_type == "skin":
+            try:
+                raw = base64.b64decode(packet.get("data", ""), validate=True)
+            except ValueError:
+                return
+            if packet.get("id") and 0 < len(raw) <= MAX_SKIN_BYTES:
+                self.skins[packet["id"]] = raw
         elif p_type == "start_game":
             self.current_seed = packet["seed"]
             self.should_start_game = True
@@ -125,18 +157,43 @@ class GameClient:
             self.disconnect()
 
     def update_interpolation(self, lerp_factor: float = 0.3) -> None:
-        for p in self.remote_players.values():
+        for p in list(self.remote_players.values()):
             p["curr_x"] += (p["target_x"] - p["curr_x"]) * lerp_factor
             p["curr_y"] += (p["target_y"] - p["curr_y"]) * lerp_factor
             p["curr_rot"] += (p["target_rot"] - p["curr_rot"]) * lerp_factor
+            p["curr_dist"] += (p["target_dist"] - p["curr_dist"]) * lerp_factor
 
-    def send_update(self, x, y, rot, alive, score, force: bool = False) -> None:
+    @property
+    def is_admin(self) -> bool:
+        return bool(self.admin_key)
+
+    def roster(self) -> list[dict]:
+        """Everyone in the lobby (yourself first) as rows with a ``state`` of lobby/alive/dead/ready."""
+        rows = []
+        if self.client_id:
+            me = {"alive": True, "ready": False, "in_round": False, "score": 0, "is_admin": self.is_admin}
+            me.update(self.self_state)
+            rows.append({**me, "id": self.client_id, "name": self.name, "is_you": True})
+        for rp in list(self.remote_players.values()):
+            rows.append({**rp, "is_you": False})
+        for row in rows:
+            row["state"] = player_state(row)
+        return rows
+
+    def send_update(self, x, y, rot, alive, score, dist=None, force: bool = False) -> None:
         now = time.monotonic()
         if not force and now - self._last_send < SEND_INTERVAL:
             return
         self._last_send = now
-        self.send({"type": "update", "x": round(x, 1), "y": round(y, 1), "rot": round(rot, 1),
-                   "alive": alive, "score": score})
+        packet = {"type": "update", "x": round(x, 1), "y": round(y, 1), "rot": round(rot, 1),
+                  "alive": alive, "score": score}
+        if dist is not None:
+            packet["dist"] = round(dist, 1)
+        self.send(packet)
+
+    def send_skin(self) -> None:
+        if self.skin_png and len(self.skin_png) <= MAX_SKIN_BYTES:
+            self.send({"type": "skin", "data": base64.b64encode(self.skin_png).decode("ascii")})
 
     def send_ready(self, ready_state: bool) -> None:
         self.send({"type": "ready", "ready": ready_state})

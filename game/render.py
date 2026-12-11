@@ -64,10 +64,15 @@ class SpriteCache:
 
 @dataclass
 class RemotePlayer:
+    """Another player. ``dist`` is how far they have travelled through the world (px), so they are drawn at
+    their real place in it: ahead of you to the right, behind you to the left."""
+
     name: str
-    x: float
+    dist: float
     y: float
     rot: float
+    sprites: Optional["SpriteCache"] = None  # their own potato (falls back to ours)
+    highlight: bool = False                  # the player being spectated: drawn solid
 
 
 @dataclass
@@ -84,6 +89,7 @@ class View:
     ghost: Optional[sim.Run] = None
     ghost_label: str = ""
     remotes: list = field(default_factory=list)
+    self_label: str = ""   # multiplayer: a tag above your own potato
     hide_potato: bool = False
     replay_info: Optional[dict] = None   # paused, speed, frame, total, markers
     hint: str = ""
@@ -167,9 +173,12 @@ def draw_world(screen: pygame.Surface, v: View) -> None:
             _text(screen, 16, v.ghost_label, WHITE, (gx, g.y - 8 + oy), "center")
 
     for rp in v.remotes:
-        img = v.sprites.get(rp.rot, 150)
-        screen.blit(img, img.get_rect(center=(rp.x + 39, rp.y + 29 + oy)))
-        _text(screen, 18, rp.name, WHITE, (rp.x + 39, rp.y - 10 + oy), "center")
+        rx = sim.PLAYER_X + rp.dist + scroll  # world position relative to ours; `scroll` is -(our distance)
+        if not -120 < rx < width + 120:
+            continue
+        img = (rp.sprites or v.sprites).get(rp.rot, 255 if rp.highlight else 150)
+        screen.blit(img, img.get_rect(center=(rx + 39, rp.y + 29 + oy)))
+        _text(screen, 18, rp.name, WHITE, (rx + 39, rp.y - 10 + oy), "center")
 
     center = (sim.PLAYER_X + sim.SPRITE_W / 2, y + sim.SPRITE_H / 2 + oy)
     if not v.hide_potato:
@@ -177,6 +186,8 @@ def draw_world(screen: pygame.Surface, v: View) -> None:
             v.powerfx.draw_trail(screen, v.sprites, run, oy)
         img = v.sprites.get(run.angle)
         screen.blit(img, img.get_rect(center=center))
+        if v.self_label:
+            _text(screen, 18, v.self_label, (255, 230, 120), (center[0], y - 10 + oy), "center")
     if v.powerfx is not None:
         v.powerfx.draw_front(screen, run, center, oy)
         v.powerfx.draw_tint(screen)

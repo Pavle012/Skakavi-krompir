@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from typing import Optional
 
@@ -420,10 +421,35 @@ def show_friend_hosts() -> Optional[str]:
 # ---------------------------------------------------------------------------
 # Multiplayer
 # ---------------------------------------------------------------------------
+def show_players(client: multiplayer.GameClient) -> None:
+    """Everyone in the lobby with their state; the host gets a Kick button on every other row."""
+    while True:
+        roster = client.roster()
+        rows = []
+        for r in roster:
+            name = r["name"] + (f" {t('lobby.you')}" if r["is_you"] else "") + (f" [{t('mp.host_tag')}]" if r.get("is_admin") else "")
+            rows.append((name, t(f"mp.state_{r['state']}"), str(r.get("score", 0))))
+        kick = [{"label": t("mp.kick"), "color": (231, 76, 60), "hover": (192, 57, 43), "value": "kick"}] \
+            if client.is_admin else None
+        sel = pygame_ui.draw_scrollable_list(
+            t("lobby.players", count=len(rows)), rows,
+            [(t("mp.col_player"), 0.5), (t("mp.col_state"), 0.3), (t("mp.col_score"), 0.2)],
+            action_buttons_per_row=kick, close_label=t("common.back"))
+        if not sel or sel[0] == "footer":
+            return
+        row_idx, _action = sel
+        if not roster[row_idx]["is_you"]:
+            client.admin_kick(roster[row_idx]["id"])
+            time.sleep(0.25)  # let the server's next state update drop them from the list
+
+
 def show_lobby_screen(app, client: multiplayer.GameClient, is_admin: bool):
     def on_start():
         if is_admin:
             client.admin_start()
+
+    def on_players():
+        show_players(client)
 
     def leave():
         app.leave_multiplayer()
@@ -446,12 +472,14 @@ def show_lobby_screen(app, client: multiplayer.GameClient, is_admin: bool):
     buttons = []
     if is_admin:
         buttons.append(button(t("lobby.start"), BTN_GREEN, on_start))
+    buttons.append(button(t("lobby.players_btn"), BTN_BLUE, on_players))
     buttons.append(button(t("lobby.disconnect"), BTN_RED, leave))
     return run_overlay(t("lobby.title"), info, buttons, on_esc=leave, per_frame=lobby_callback)
 
 
 def _join(app, session_id: str, admin_key: Optional[str] = None):
     client = multiplayer.GameClient(session_id, app.name, admin_key)
+    client.skin_png = app.potato_png  # the others see our potato, not their own
     if client.connect():
         app.mp_client = client
         return show_lobby_screen(app, client, bool(admin_key))

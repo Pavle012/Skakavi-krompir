@@ -8,6 +8,8 @@ Environment: ``SKAKAVI_DB`` (SQLite path, default ``scores.db``).
 """
 
 import asyncio
+import base64
+import binascii
 import contextlib
 import hashlib
 import hmac
@@ -16,6 +18,7 @@ import math
 import os
 import secrets
 import sqlite3
+import struct
 import threading
 import time
 import uuid
@@ -38,6 +41,9 @@ MAX_NAME_LEN = 24
 MAX_SESSIONS = 50
 MAX_PLAYERS_PER_SESSION = 16
 SESSION_IDLE_SECONDS = 300
+MAX_SKIN_BYTES = 30000   # a potato skin is a tiny PNG (the client sends it at sprite size)
+MAX_SKIN_DIM = 256
+MAX_WORLD_DIST = 5_000_000  # px a run can travel (30 min at the top speed is ~3M)
 SCRYPT_PARAMS = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}
 
 
@@ -541,9 +547,24 @@ def _finite(value, lo: float, hi: float) -> Optional[float]:
     return value if math.isfinite(value) and lo <= value <= hi else None
 
 
+def _valid_skin(data) -> bool:
+    """A skin is a base64 PNG, small in bytes and in pixels (it is only relayed, never decoded here)."""
+    if not isinstance(data, str) or len(data) > MAX_SKIN_BYTES * 4 // 3 + 8:
+        return False
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (ValueError, binascii.Error):
+        return False
+    if not 33 <= len(raw) <= MAX_SKIN_BYTES or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR":
+        return False
+    width, height = struct.unpack(">II", raw[16:24])
+    return 0 < width <= MAX_SKIN_DIM and 0 < height <= MAX_SKIN_DIM
+
+
 class MultiplayerSession:
     MAX_PACKETS_PER_SECOND = 80
     MAX_SCORE_STEP = 40
+    SKIN_COOLDOWN = 2.0
 
     def __init__(self, session_id: str, owner: str, admin_key: str):
         self.session_id = session_id
@@ -553,6 +574,8 @@ class MultiplayerSession:
         self.connections: dict = {}
         self.players: dict[str, dict] = {}
         self.packet_times: dict = {}
+        self.skins: dict[str, str] = {}        # player id -> base64 PNG (relayed on change, not in every state update)
+        self.skin_times: dict[str, float] = {}
         self.running = True
         self.dirty = True
         self.last_broadcast = 0.0
@@ -570,6 +593,8 @@ class MultiplayerSession:
                     self.empty_since = t
                 elif t - self.empty_since > SESSION_IDLE_SECONDS:
                     break
+                if self.connections and self._all_ready():  # e.g. the last player who was not ready just left
+                    await self.start_game()
                 if self.connections and (self.dirty or t - self.last_broadcast > 2.0):
                     self.dirty = False
                     self.last_broadcast = t
@@ -595,8 +620,12 @@ class MultiplayerSession:
         player_id = str(uuid.uuid4())
         self.connections[websocket] = player_id
         self.packet_times[websocket] = deque()
+        # ``dist`` is how far the player has travelled through the (shared-seed) world, in px: everyone is drawn at
+        # their real place in the world, so a speed boost makes someone pull ahead instead of desyncing them.
+        # ``in_round`` is False for someone who joined mid-round and is waiting for the next one.
         self.players[player_id] = {"id": player_id, "name": "Unknown", "x": 100, "y": -1000, "rot": 0,
-                                   "alive": True, "ready": False, "score": 0, "is_admin": False}
+                                   "dist": -sim.START_SCROLL, "alive": True, "ready": False, "score": 0,
+                                   "is_admin": False, "in_round": False}
         self.dirty = True
         return player_id
 
@@ -605,6 +634,8 @@ class MultiplayerSession:
         self.packet_times.pop(websocket, None)
         if player_id is not None:
             self.players.pop(player_id, None)
+            self.skins.pop(player_id, None)
+            self.skin_times.pop(player_id, None)
             self.dirty = True
 
     def _rate_ok(self, websocket) -> bool:
@@ -634,23 +665,50 @@ class MultiplayerSession:
             key = packet.get("admin_key")
             player["is_admin"] = isinstance(key, str) and hmac.compare_digest(key, self.admin_key)
             self.dirty = True
+            for other_id, data in list(self.skins.items()):  # catch the newcomer up on everyone's potato
+                if other_id != player_id:
+                    await self.send(websocket, {"type": "skin", "id": other_id, "data": data})
         elif kind == "update":
             self._apply_update(player, packet)
+        elif kind == "skin":
+            await self._apply_skin(websocket, player_id, packet.get("data"))
         elif kind == "ready":
             player["ready"] = bool(packet.get("ready", True))
             self.dirty = True
-            if self.players and all(p["ready"] for p in self.players.values()):
+            if self._all_ready():
                 await self.start_game()
         elif kind == "admin_start" and player["is_admin"]:
             await self.start_game()
         elif kind == "admin_kick" and player["is_admin"]:
             target_id = packet.get("target_id")
+            if not isinstance(target_id, str):
+                return
             for target_socket, target_player_id in list(self.connections.items()):
                 if target_player_id == target_id and target_socket is not websocket:
                     await self.send(target_socket, {"type": "kicked"})
                     self.remove_player(target_socket)
                     await target_socket.close()
                     break
+
+    def _all_ready(self) -> bool:
+        """Everyone who is in the current round is ready (players still waiting to join the next one don't block)."""
+        group = [p for p in self.players.values() if p["in_round"]] or list(self.players.values())
+        return bool(group) and all(p["ready"] for p in group)
+
+    async def _apply_skin(self, websocket, player_id: Optional[str], data) -> None:
+        now = time.monotonic()
+        if player_id is None or not _valid_skin(data) or self.skins.get(player_id) == data:
+            return
+        if now - self.skin_times.get(player_id, -1e9) < self.SKIN_COOLDOWN:
+            return
+        self.skin_times[player_id] = now
+        self.skins[player_id] = data
+        for other_socket in list(self.connections):
+            if other_socket is not websocket:
+                try:
+                    await self.send(other_socket, {"type": "skin", "id": player_id, "data": data})
+                except Exception:
+                    self.remove_player(other_socket)
 
     def _apply_update(self, player: dict, packet: dict) -> None:
         x = _finite(packet.get("x"), 0, sim.WIDTH)
@@ -659,6 +717,9 @@ class MultiplayerSession:
         if x is None or y is None or rot is None:
             return
         player.update(x=x, y=y, rot=rot)
+        dist = _finite(packet.get("dist"), -sim.START_SCROLL * 2, MAX_WORLD_DIST)
+        if dist is not None:
+            player["dist"] = dist
         alive = packet.get("alive")
         if alive is False:
             player["alive"] = False
@@ -671,7 +732,7 @@ class MultiplayerSession:
     async def start_game(self) -> None:
         self.current_seed = int(time.time() * 1000)
         for player in self.players.values():
-            player.update(ready=False, alive=True, score=0)
+            player.update(ready=False, alive=True, score=0, dist=-sim.START_SCROLL, in_round=True)
         self.dirty = True
         await self.broadcast({"type": "start_game", "seed": self.current_seed})
 
