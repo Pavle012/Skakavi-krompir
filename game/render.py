@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Optional
 
 import pygame
@@ -29,17 +30,18 @@ class FloatingText:
 
     def draw(self, screen: pygame.Surface, oy: int = 0) -> None:
         age = self.max_life - self.life
-        pop = 0.55 + 0.45 * fx.ease_out_back(age / 0.2) if age < 0.2 else 1.0
+        pop = 0.55 + 0.45 * fx.ease_out_back(age / 0.2) if age < 0.2 and not fx.lite() else 1.0
         font = fonts.font(30)
         text = font.render(self.text, True, self.color)
         shadow = font.render(self.text, True, (15, 15, 35))
         size = (max(1, int(text.get_width() * pop)), max(1, int(text.get_height() * pop)))
-        text, shadow = pygame.transform.smoothscale(text, size), pygame.transform.smoothscale(shadow, size)
+        if pop != 1.0:
+            text, shadow = pygame.transform.smoothscale(text, size), pygame.transform.smoothscale(shadow, size)
         alpha = int(255 * max(0.0, min(1.0, self.life / self.max_life * 2.0)))
         text.set_alpha(alpha)
         shadow.set_alpha(alpha)
         rect = text.get_rect(center=(self.x, self.y + oy))
-        for dx, dy in ((2, 2), (-1, 2), (2, -1)):
+        for dx, dy in ((2, 2),) if fx.lite() else ((2, 2), (-1, 2), (2, -1)):
             screen.blit(shadow, rect.move(dx, dy))
         screen.blit(text, rect)
 
@@ -103,12 +105,19 @@ _tint_cache: dict[tuple[int, int], pygame.Surface] = {}
 DANGER = (200, 40, 60)
 
 
+@lru_cache(maxsize=200)
+def _rendered(font: pygame.font.Font, text: str, color: tuple) -> pygame.Surface:
+    """Font rendering is slow in the browser and HUD text rarely changes."""
+    return font.render(text, True, color)
+
+
 def _text(screen: pygame.Surface, size: int, text: str, color, pos, anchor: str = "topleft", alpha: int = 255) -> None:
     """HUD text with a soft drop shadow so it stays readable on top of pipes."""
     font = fonts.font(size)
-    main = font.render(text, True, color)
-    shadow = font.render(text, True, (10, 20, 45))
+    main = _rendered(font, text, tuple(color))
+    shadow = _rendered(font, text, (10, 20, 45))
     if alpha < 255:
+        main, shadow = main.copy(), shadow.copy()
         main.set_alpha(alpha)
         shadow.set_alpha(alpha)
     rect = main.get_rect(**{anchor: pos})

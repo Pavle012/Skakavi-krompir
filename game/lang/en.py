@@ -151,4 +151,8 @@ STRINGS = {
     "cloud.failed2": "Progress will not be saved until it loads.",
     "cloud.retry": "Retry",
     "cloud.offline": "Play without saving",
+    "settings.effects": "Effects",
+    "settings.effects_auto": "Auto",
+    "settings.effects_full": "Full",
+    "settings.effects_low": "Low",
 }

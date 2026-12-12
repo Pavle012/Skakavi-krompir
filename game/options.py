@@ -85,6 +85,8 @@ async def start() -> None:
          "labels": {str(c): (t("settings.scale_fit") if c == 0 else f"{c:g}x") for c in settings.SCALE_CHOICES}},
         {"type": "bool", "key": "fullscreen", "label": t("settings.fullscreen")},
         {"type": "bool", "key": "auto_pause", "label": t("settings.auto_pause")},
+        {"type": "select", "key": "effects", "label": t("settings.effects"), "options": ["auto", "full", "low"],
+         "labels": {k: t(f"settings.effects_{k}") for k in ("auto", "full", "low")}},
         {"type": "select", "key": "language", "label": t("settings.language"),
          "options": list(settings.LANGUAGES), "labels": i18n.LANGUAGE_NAMES},
         {"type": "section", "label": t("settings.sec_controls")},

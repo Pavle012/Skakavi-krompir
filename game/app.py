@@ -363,7 +363,14 @@ class App:
         def work():
             self.wr_cache[key] = (time.time(), scores.get_world_record(cfg.game_mode, cfg.difficulty, day))
 
-        web.spawn(work)
+        async def work_web():
+            status, data = await friends_client.request_async(
+                "GET", "/leaderboard",
+                params={"mode": cfg.game_mode, "difficulty": cfg.difficulty, "day": day, "limit": 1})
+            board = data if status == 200 and isinstance(data, list) else None
+            self.wr_cache[key] = (time.time(), int(board[0]["score"]) if board else None)
+
+        web.spawn(work_web if web.IS_WEB else work)
 
     def _world_record(self, cfg: sim.RunConfig, day: Optional[str]) -> Optional[int]:
         cached = self.wr_cache.get(self._wr_key(cfg, day))
@@ -383,8 +390,13 @@ class App:
     def _submit_async(self, cfg: sim.RunConfig, inputs: list[int], day: Optional[str], points: int) -> None:
         self.submit_text = t("lose.submitting")
 
+        async def work_web():
+            done(await scores.submit_run_web(self.name, cfg, inputs, day, self.powerup_types))
+
         def work():
-            result = scores.submit_run(self.name, cfg, inputs, day, self.powerup_types)
+            done(scores.submit_run(self.name, cfg, inputs, day, self.powerup_types))
+
+        def done(result):
             error = result.get("error")
             if error:
                 self.submit_text = t({
@@ -403,7 +415,7 @@ class App:
                 self.submit_text = ""
             self.wr_cache.pop(self._wr_key(cfg, day), None)
 
-        web.spawn(work)
+        web.spawn(work_web if web.IS_WEB else work)
 
     # ------------------------------------------------------------------
     # Pause / countdown / end-of-run screens
@@ -452,7 +464,7 @@ class App:
                 surf.set_alpha(int(255 * (1 - fx.clamp01((elapsed - 0.5) / 0.25))))
                 pygame_ui.blit_center(cv, surf, cv.get_rect().center)
                 display.present()
-                self.clock.tick(60)
+                self.clock.tick(display.FPS)
                 await asyncio.sleep(0)  # let the browser draw and deliver input
         return True
 
@@ -765,7 +777,7 @@ class App:
                 begin_death()
 
         while True:
-            dt = min(self.clock.tick(s["max_fps"]) / 1000, 0.1)
+            dt = min(self.clock.tick(0 if web.IS_WEB else s["max_fps"]) / 1000, 0.1)
             await asyncio.sleep(0)  # let the browser draw and deliver input
             pause_requested = False
 

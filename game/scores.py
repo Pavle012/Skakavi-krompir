@@ -25,7 +25,18 @@ def submit_run(player: str, cfg: sim.RunConfig, inputs: list[int], day: Optional
     """
     payload = {"player": player, "seed": cfg.seed, "config": cfg.to_dict(), "inputs": inputs, "day": day,
                "sim_version": sim.sim_version(powerup_types)}
-    status, data = friends_client._request("POST", "/scores/submit", payload)
+    return _submit_result(*friends_client._request("POST", "/scores/submit", payload))
+
+
+async def submit_run_web(player: str, cfg: sim.RunConfig, inputs: list[int], day: Optional[str] = None,
+                         powerup_types: Optional[list] = None) -> dict:
+    """:func:`submit_run` for the browser, without freezing the death animation."""
+    payload = {"player": player, "seed": cfg.seed, "config": cfg.to_dict(), "inputs": inputs, "day": day,
+               "sim_version": sim.sim_version(powerup_types)}
+    return _submit_result(*await friends_client.request_async("POST", "/scores/submit", payload))
+
+
+def _submit_result(status: int, data) -> dict:
     if status == 200 and isinstance(data, dict):
         return data
     detail = data.get("detail") if isinstance(data, dict) else None

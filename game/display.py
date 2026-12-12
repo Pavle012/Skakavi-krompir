@@ -101,8 +101,8 @@ def web_window_size(browser: tuple[int, int]) -> tuple[int, int]:
     """A window with the browser's aspect ratio that is at least 800x600 (the page stretches it to fit)."""
     aspect = max(1, browser[0]) / max(1, browser[1])
     if aspect >= BASE[0] / BASE[1]:
-        return min(1600, round(BASE[1] * aspect)), BASE[1]
-    return BASE[0], min(1800, round(BASE[0] / aspect))
+        return min(2400, round(BASE[1] * aspect)), BASE[1]
+    return BASE[0], min(2400, round(BASE[0] / aspect))
 
 
 def _window_size_for(scale: float) -> tuple[int, int]:
@@ -115,7 +115,8 @@ def _open_window(fullscreen: bool) -> None:
     if fullscreen:
         pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
     else:
-        pygame.display.set_mode(_windowed_size, pygame.RESIZABLE)
+        # RESIZABLE in a browser would make SDL use the full screen resolution: far too many pixels
+        pygame.display.set_mode(_windowed_size, 0 if web.IS_WEB else pygame.RESIZABLE)
 
 
 def _sync() -> None:
@@ -206,6 +207,7 @@ def present() -> None:
         on_frame()
 
 
+FPS = 0 if web.IS_WEB else 60  # 0 = no limit: the browser paces frames itself
 _frames = 0
 on_frame: Optional[Callable[[], None]] = None  # background chores (cloud save)
 

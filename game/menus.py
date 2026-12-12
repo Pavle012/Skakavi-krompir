@@ -136,7 +136,7 @@ async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_
 
         popin.apply(screen)
         display.present()
-        clock.tick(60)
+        clock.tick(display.FPS)
         await asyncio.sleep(0)  # let the browser draw and deliver input
 
         for event in display.events():
@@ -345,7 +345,7 @@ async def show_chat_screen(app) -> None:
 
             popin.apply(screen)
             display.present()
-            clock.tick(60)
+            clock.tick(display.FPS)
             await asyncio.sleep(0)  # let the browser draw and deliver input
 
             for event in display.events():

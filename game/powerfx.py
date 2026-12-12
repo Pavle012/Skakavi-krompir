@@ -106,6 +106,15 @@ def draw_pickup(screen: pygame.Surface, x: float, y: float, type_data: dict[str,
     cy = y + sim.PICKUP_SIZE / 2 + math.sin(t * 3.2 + phase) * 3.5
     pulse = 0.5 + 0.5 * math.sin(t * 4.0 + phase)
 
+    if fx.lite():
+        disc = sim.PICKUP_SIZE // 2 + 1
+        ring = fx.lerp_color(color, (255, 255, 255), 0.5 + 0.5 * pulse)
+        pygame.draw.circle(screen, ring, (int(cx), int(cy)), disc + 5 + int(pulse * 3), 2)
+        pygame.draw.circle(screen, color, (int(cx), int(cy)), disc)
+        glyph = icon(kind, color, big=kind == "coin" and float(type_data.get("value", 0)) >= 10)
+        screen.blit(glyph, glyph.get_rect(center=(cx, cy)))
+        return
+
     side = 96
     halo = pygame.Surface((side, side), pygame.SRCALPHA)
     for i in range(6):  # soft glow made of concentric translucent discs
@@ -160,6 +169,7 @@ class _IconPop:
         self.x, self.y, self.age, self.life, self.surf = x, y, 0.0, life, surf
 
 
+_sprites: dict[str, pygame.Surface] = {}
 _vignettes: dict[tuple[Color, int, int], pygame.Surface] = {}
 
 
@@ -313,6 +323,12 @@ class PowerupFX:
         self.view_w = screen.get_width()
         if not self.lines and not self.bubbles:
             return
+        if fx.lite():
+            for x, y, length, _speed, _alpha in self.lines[::2]:
+                pygame.draw.line(screen, (255, 225, 215), (x, y + oy), (x + length, y + oy), 2)
+            for x, y, r, _d, _age in self.bubbles[::2]:
+                pygame.draw.circle(screen, (205, 230, 255), (int(x), int(y + oy)), int(r), 2)
+            return
         ov = self._scratch(screen)
         for x, y, length, _speed, alpha in self.lines:
             y += oy
@@ -334,6 +350,8 @@ class PowerupFX:
             return
         hist = list(self.trail)
         for i, (y, angle) in enumerate(reversed(hist[:-1]), start=1):
+            if fx.lite() and i not in (2, 4):
+                continue
             alpha = int(150 * level * (1 - i / (len(hist) + 1)))
             if alpha <= 6:
                 continue
@@ -342,6 +360,9 @@ class PowerupFX:
 
     def draw_front(self, screen: pygame.Surface, run: sim.Run, center: tuple[float, float], oy: int = 0) -> None:
         """Shield bubble, slow-motion clock ring, rings, sparks and icon pops."""
+        if fx.lite():
+            self._draw_front_lite(screen, run, center, oy)
+            return
         ov = self._scratch(screen)
         drew = False
         if self.levels["shield"] > 0.02 and not run.dead:
@@ -373,6 +394,36 @@ class PowerupFX:
             surf = pygame.transform.smoothscale(p.surf, (int(p.surf.get_width() * scale), int(p.surf.get_height() * scale)))
             surf.set_alpha(int(255 * (1 - k)))
             screen.blit(surf, surf.get_rect(center=(p.x, p.y + oy - 18 * k)))
+
+    def _draw_front_lite(self, screen: pygame.Surface, run: sim.Run, center: tuple[float, float], oy: int) -> None:
+        if not run.dead:
+            effect = run.effects.get("invincibility")
+            if effect and (effect["end"] - run.sim_time > WARN_SECONDS or int(self.t * 8) % 2):
+                self._blit_sprite(screen, "shield", center)
+            if self.levels["slow"] > 0.02:
+                self._blit_sprite(screen, "slow", center)
+        for r in self.rings:
+            k = r.age / r.life
+            radius = fx.lerp(r.r0, r.r1, fx.ease_out_cubic(k))
+            pygame.draw.circle(screen, r.color, (int(r.x), int(r.y + oy)), int(radius), max(1, int(r.width * (1 - k))))
+        for s in self.sparks[::2]:
+            pygame.draw.circle(screen, s.color, (int(s.x), int(s.y + oy)), max(1, int(s.size * s.life / s.max_life)))
+        for p in self.pops:
+            screen.blit(p.surf, p.surf.get_rect(center=(p.x, p.y + oy - 40 * p.age / p.life)))
+
+    def _blit_sprite(self, screen: pygame.Surface, kind: str, center: tuple[float, float]) -> None:
+        """The shield bubble / clock ring drawn once, then reused as a still picture."""
+        sprite = _sprites.get(kind)
+        if sprite is None:
+            sprite = _sprites[kind] = pygame.Surface((150, 150), pygame.SRCALPHA)
+            painter = PowerupFX()
+            painter.shield_age = 1.0
+            painter.levels = {"boost": 0.0, "slow": 1.0, "shield": 1.0}
+            if kind == "shield":
+                painter._draw_shield(sprite, (75, 75), WARN_SECONDS * 2)
+            else:
+                painter._draw_clock_ring(sprite, (75, 75))
+        screen.blit(sprite, sprite.get_rect(center=(int(center[0]), int(center[1]))))
 
     def _draw_shield(self, ov: pygame.Surface, center: tuple[float, float], remaining: float) -> None:
         cx, cy = center
@@ -438,6 +489,11 @@ class PowerupFX:
 
     def draw_tint(self, screen: pygame.Surface) -> None:
         """Screen-edge colour grading plus the pickup flash."""
+        if fx.lite():  # a thin coloured frame instead of tinting the whole screen
+            for key in ("boost", "slow", "shield"):
+                if self.levels[key] > 0.5:
+                    pygame.draw.rect(screen, self.TREND_COLORS[key], screen.get_rect(), 6)
+            return
         for key in ("boost", "slow", "shield"):
             level = self.levels[key]
             if level > 0.02:

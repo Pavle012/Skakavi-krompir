@@ -181,6 +181,18 @@ def _upload(changed: dict[str, str], deleted: list[str], stamps: dict[str, objec
         _lock.release()
 
 
+async def _upload_web(changed: dict[str, str], deleted: list[str], stamps: dict[str, object]) -> None:
+    """:func:`_upload` for the browser: one request, without blocking the game."""
+    try:
+        status, _ = await friends_client.request_async("PUT", "/sync", {"files": changed, "delete": deleted})
+        if status == 200:
+            _sent.update(stamps)
+            for name in deleted:
+                _sent.pop(name, None)
+    finally:
+        _lock.release()
+
+
 def push(wait: bool = False) -> None:
     """Upload what changed. Files are read now; the network part runs in the background unless ``wait``."""
     if not _user or friends_client.current_user() != _user:
@@ -195,6 +207,8 @@ def push(wait: bool = False) -> None:
         return
     if not work[0] and not work[1]:
         _lock.release()
+    elif web.IS_WEB:
+        web.spawn(_upload_web, *work)
     elif wait:
         _upload(*work)
     else:

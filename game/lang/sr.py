@@ -139,4 +139,8 @@ STRINGS = {
     "cloud.failed2": "Napredak se ne čuva dok se ne učita.",
     "cloud.retry": "Pokušaj ponovo",
     "cloud.offline": "Igraj bez čuvanja",
+    "settings.effects": "Efekti",
+    "settings.effects_auto": "Automatski",
+    "settings.effects_full": "Puni",
+    "settings.effects_low": "Slabi",
 }

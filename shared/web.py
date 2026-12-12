@@ -65,6 +65,16 @@ _JS = r"""
     delete sockets[id];
   };
 
+  const replies = {};
+  sk.fetch = function (method, url, headers, body) {
+    const id = nextId++;
+    fetch(url, {method: method, headers: JSON.parse(headers), body: body || undefined})
+      .then(async r => { replies[id] = {status: r.status, body: await r.text()}; })
+      .catch(() => { replies[id] = {status: 0, body: ""}; });
+    return id;
+  };
+  sk.reply = id => { const r = replies[id]; if (!r) return ""; delete replies[id]; return JSON.stringify(r); };
+
   function overlay(title, input, onOk, okLabel, cancelLabel) {
     const wrap = document.createElement("div");
     wrap.id = "sk-dialog";
@@ -172,14 +182,14 @@ async def call(value: Any) -> Any:
 
 
 def spawn(fn: Callable, *args: Any) -> None:
-    """Run ``fn`` in the background: a daemon thread on desktop, a later event-loop turn in the browser."""
+    """Run ``fn`` in the background: a daemon thread on desktop, a task in the browser (where ``fn`` may be async)."""
     if not IS_WEB:
         threading.Thread(target=fn, args=args, daemon=True).start()
         return
 
     async def run() -> None:
         await asyncio.sleep(0)
-        fn(*args)
+        await call(fn(*args))
 
     task = asyncio.create_task(run())
     _tasks.add(task)
@@ -189,9 +199,8 @@ def spawn(fn: Callable, *args: Any) -> None:
 # ---------------------------------------------------------------------------
 # HTTP / WebSocket
 # ---------------------------------------------------------------------------
-def http(method: str, url: str, payload: Optional[dict] = None, params: Optional[dict] = None,
-         headers: Optional[dict] = None) -> tuple[int, Any]:
-    """Blocking request (like the desktop client). Returns ``(status, json_or_None)``; status 0 = unreachable."""
+def _request_args(method: str, url: str, payload: Optional[dict], params: Optional[dict],
+                  headers: Optional[dict]) -> tuple[str, str, str, str]:
     if params:
         from urllib.parse import urlencode
 
@@ -201,12 +210,34 @@ def http(method: str, url: str, payload: Optional[dict] = None, params: Optional
     if payload is not None:
         headers["Content-Type"] = "application/json"
         body = json.dumps(payload)
-    reply = json.loads(str(js().http(method, url, json.dumps(headers), body)))
+    return method, url, json.dumps(headers), body
+
+
+def _parse(raw: str) -> tuple[int, Any]:
+    reply = json.loads(raw)
     try:
         data = json.loads(reply["body"])
     except ValueError:
         data = None
     return reply["status"], data
+
+
+def http(method: str, url: str, payload: Optional[dict] = None, params: Optional[dict] = None,
+         headers: Optional[dict] = None) -> tuple[int, Any]:
+    """Blocking request (like the desktop client). Returns ``(status, json_or_None)``; status 0 = unreachable.
+    The whole page freezes meanwhile, so nothing that happens during play may use it."""
+    return _parse(str(js().http(*_request_args(method, url, payload, params, headers))))
+
+
+async def http_async(method: str, url: str, payload: Optional[dict] = None, params: Optional[dict] = None,
+                     headers: Optional[dict] = None) -> tuple[int, Any]:
+    """:func:`http` that lets the game keep running."""
+    request = js().fetch(*_request_args(method, url, payload, params, headers))
+    while True:
+        raw = str(js().reply(request))
+        if raw:
+            return _parse(raw)
+        await asyncio.sleep(0.05)
 
 
 class BrowserSocket:

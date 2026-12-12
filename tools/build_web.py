@@ -13,12 +13,25 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.path.join(ROOT, "build", "web", "app")  # the folder name becomes the .apk name
 
-HEAD = """<style>
-  body { background: #0c0c16; touch-action: none; overscroll-behavior: none; }
+HEAD = """<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<style>
+  html, body { margin: 0; overflow: hidden; background: #0c0c16 !important; touch-action: none; overscroll-behavior: none; }
+  /* the game picks a resolution with the window's shape; the page just stretches it to fill the window */
+  canvas#canvas { position: fixed !important; left: 0 !important; top: 0 !important; margin: 0 !important;
+                  width: 100% !important; height: 100% !important; }
   #sk-rotate { display: none; position: fixed; left: 0; right: 0; bottom: 8px; z-index: 50; text-align: center;
-               color: #ccd; font: 14px sans-serif; pointer-events: none; }
+               color: #fff; font: 28px sans-serif; pointer-events: none; }
   @media (orientation: portrait) and (pointer: coarse) { #sk-rotate { display: block; } }
 </style>
+<script>
+  // Phones: go fullscreen and turn to landscape on a tap (browsers only allow it from one).
+  addEventListener("pointerup", () => {
+    if (!matchMedia("(pointer: coarse) and (orientation: portrait)").matches) return;
+    const el = document.documentElement;
+    if (!el.requestFullscreen) return;  // iPhone: turn the phone by hand
+    el.requestFullscreen().then(() => screen.orientation.lock("landscape")).catch(() => {});
+  }, true);
+</script>
 </head>"""
 
 
@@ -46,6 +59,10 @@ def main() -> None:
     index = os.path.join(APP, "build", "web", "index.html")
     with open(index, encoding="utf-8") as fh:
         page = fh.read()
+    # we size the canvas ourselves (Pygbag would keep it at a fixed 16:9 shape)
+    if "user_canvas_managed : 0" not in page:
+        raise SystemExit("Pygbag's page template changed: can't take over the canvas size")
+    page = page.replace("user_canvas_managed : 0", "user_canvas_managed : 1", 1)
     page = page.replace("</head>", HEAD, 1).replace("<body>", '<body>\n<div id="sk-rotate">⟳ 📱</div>', 1)
     with open(index, "w", encoding="utf-8") as fh:
         fh.write(page)

@@ -15,7 +15,8 @@ from typing import Optional
 
 import pygame
 
-from game import fonts, sim
+from game import fonts, settings, sim
+from shared import web
 
 _rng = random.Random()
 
@@ -26,6 +27,12 @@ WORLD_RECORD = "wr"
 # --------------------------------------------------------------------------
 # Easing
 # --------------------------------------------------------------------------
+def lite() -> bool:
+    """Cheap drawing: no large translucent layers or per-frame scaling (the default in the browser)."""
+    mode = settings.get("effects")
+    return mode == "low" or (mode == "auto" and web.IS_WEB)
+
+
 def clamp01(t: float) -> float:
     return max(0.0, min(1.0, t))
 
@@ -75,7 +82,7 @@ class PopIn:
 
     def apply(self, screen: pygame.Surface) -> None:
         t = (time.perf_counter() - self.start) / self.duration
-        if t >= 1.0:
+        if t >= 1.0 or lite():
             return
         e = ease_out_cubic(t)
         scale = 0.94 + 0.06 * e
@@ -299,7 +306,25 @@ class RecordCelebration:
         fade = clamp01((self.t - (self.DURATION - 0.5)) / 0.5)
         return x, y, angle, int(255 * (1 - fade))
 
+    def draw_lite(self, screen: pygame.Surface) -> None:
+        for s in self.sparks[::2]:
+            pygame.draw.circle(screen, s.color, (int(s.x), int(s.y + self.oy)), max(2, int(s.size / 2)))
+        px, py, angle, alpha = self.potato_pose()
+        if alpha > 60:
+            img = pygame.transform.rotate(self.potato, angle)
+            screen.blit(img, img.get_rect(center=(px, py + self.oy)))
+        if self.t > 0.45:
+            x, y = screen.get_width() // 2, self.oy + int(sim.HEIGHT * 0.62)
+            for text, size, color, dy in ((self.label, 54, self._theme(0.0), 0), (self.sublabel, 28, (255, 255, 255), 52)):
+                if text:
+                    for c, off in (((20, 20, 40), 3), (color, 0)):
+                        img = fonts.font(size).render(text, True, c)
+                        screen.blit(img, img.get_rect(center=(x + off, y + dy + off)))
+
     def draw(self, screen: pygame.Surface) -> None:
+        if lite():
+            self.draw_lite(screen)
+            return
         w, h = screen.get_size()
         overlay = pygame.Surface((w, h), pygame.SRCALPHA)
 

@@ -44,6 +44,10 @@ _dim_cache: dict[tuple[int, int, int], pygame.Surface] = {}
 
 
 def dim_overlay(surface: pygame.Surface, alpha: int = 160) -> None:
+    if fx.lite():
+        keep = 255 - alpha
+        surface.fill((keep, keep, keep), special_flags=pygame.BLEND_RGB_MULT)
+        return
     key = (*surface.get_size(), alpha)
     overlay = _dim_cache.get(key)
     if overlay is None:
@@ -193,7 +197,7 @@ async def _text_input(title, prompt, default, password, max_len, hint):
 
         popin.apply(screen)
         display.present()
-        clock.tick(60)
+        clock.tick(display.FPS)
         await asyncio.sleep(0)  # let the browser draw and deliver input
 
         for event in display.events():
@@ -367,7 +371,7 @@ async def _scrollable_list(title, rows, columns, action_buttons_per_row, close_l
 
         popin.apply(screen)
         display.present()
-        clock.tick(60)
+        clock.tick(display.FPS)
         await asyncio.sleep(0)  # let the browser draw and deliver input
 
         for event in display.events(scroll=True):
@@ -679,7 +683,7 @@ async def _settings_screen(settings_defs, current_values):
 
         popin.apply(screen)
         display.present()
-        clock.tick(60)
+        clock.tick(display.FPS)
         await asyncio.sleep(0)  # let the browser draw and deliver input
 
         for event in display.events(scroll=True):

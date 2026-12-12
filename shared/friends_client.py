@@ -7,7 +7,7 @@ session token that is sent with every authenticated request.
 
 import json
 import os
-from typing import Optional
+from typing import Any, Optional
 
 from shared import dependencies, web
 
@@ -135,6 +135,15 @@ def _request(method: str, path: str, payload: Optional[dict] = None, params: Opt
     except ValueError:
         data = None
     return r.status_code, data
+
+
+async def request_async(method: str, path: str, payload: Optional[dict] = None,
+                        params: Optional[dict] = None) -> tuple[int, Any]:
+    """Browser only: :func:`_request` without freezing the page."""
+    headers = {"ngrok-skip-browser-warning": "1"}
+    if _token:
+        headers["Authorization"] = f"Bearer {_token}"
+    return await web.http_async(method, _url(path), payload, params, headers)
 
 
 def _ok(method: str, path: str, payload: Optional[dict] = None) -> bool:
