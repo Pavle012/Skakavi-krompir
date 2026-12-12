@@ -5,6 +5,7 @@ The result lands in ``build/web/app/build/web/`` and ``server.py`` serves it (se
 The Python/pygame runtime itself is downloaded by the player's browser from the Pygbag CDN.
 """
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -50,6 +51,18 @@ def stage() -> None:
     shutil.copy(os.path.join(ROOT, "web", "main.py"), APP)
 
 
+def versioned_archive(out: str, page: str) -> str:
+    """Name the game archive after its contents, so no browser or CDN can serve an old one.
+    (Cloudflare caches ``.apk`` files by default, while the page itself is always fresh.)"""
+    with open(os.path.join(out, "app.apk"), "rb") as fh:
+        name = f"app-{hashlib.sha256(fh.read()).hexdigest()[:12]}.apk"
+    os.replace(os.path.join(out, "app.apk"), os.path.join(out, name))
+    if 'apk = "app.apk"' not in page:
+        raise SystemExit("Pygbag's page template changed: can't version the game archive")
+    print("Game archive:", name)
+    return page.replace('apk = "app.apk"', f'apk = "{name}"', 1)
+
+
 def main() -> None:
     stage()
     command = [sys.executable, "-m", "pygbag", "--build", "--title", "Skakavi Krompir", "--ume_block", "1"]
@@ -59,6 +72,7 @@ def main() -> None:
     index = os.path.join(APP, "build", "web", "index.html")
     with open(index, encoding="utf-8") as fh:
         page = fh.read()
+    page = versioned_archive(os.path.dirname(index), page)
     # we size the canvas ourselves (Pygbag would keep it at a fixed 16:9 shape)
     if "user_canvas_managed : 0" not in page:
         raise SystemExit("Pygbag's page template changed: can't take over the canvas size")

@@ -85,5 +85,15 @@ class CloudTests(unittest.TestCase):
         self.assertEqual(friends_client._request("GET", "/sync")[0], 401)
 
 
+class WebSiteTests(unittest.TestCase):
+    def test_web_files_are_never_cached_blindly(self):
+        folder = tempfile.mkdtemp()
+        with open(os.path.join(folder, "index.html"), "w", encoding="utf-8") as fh:
+            fh.write("hi")
+        with mock.patch.object(server, "WEB_DIR", folder):
+            client = TestClient(server.web_site())
+            self.assertEqual(client.get("/").headers["cache-control"], "no-cache")
+
+
 if __name__ == "__main__":
     unittest.main()

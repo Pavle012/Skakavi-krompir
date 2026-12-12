@@ -192,7 +192,12 @@ def web_site():
         path = scope.get("path", "")
         if (scope["type"] == "http" and scope["method"] in ("GET", "HEAD")
                 and (path == "/" or os.path.isfile(os.path.join(WEB_DIR, os.path.basename(path))))):
-            await files(scope, receive, send)
+            async def send_fresh(message):
+                if message["type"] == "http.response.start":  # always revalidate; proxies must not keep it
+                    message["headers"] = [*message.get("headers", []), (b"cache-control", b"no-cache")]
+                await send(message)
+
+            await files(scope, receive, send_fresh)
         else:
             await app(scope, receive, send)
 
