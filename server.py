@@ -10,13 +10,16 @@ Environment: ``SKAKAVI_DB`` (SQLite path, default ``scores.db``).
 import asyncio
 import base64
 import binascii
+import collections
 import contextlib
 import hashlib
 import hmac
 import json
 import math
 import os
+import re
 import secrets
+import socket
 import sqlite3
 import struct
 import threading
@@ -80,6 +83,7 @@ register_limiter = RateLimiter(5, 3600)
 submit_limiter = RateLimiter(30, 60)
 chat_limiter = RateLimiter(30, 60)
 session_limiter = RateLimiter(10, 300)
+sync_limiter = RateLimiter(120, 60)
 verify_slots = threading.BoundedSemaphore(2)
 
 
@@ -167,12 +171,65 @@ def init_db() -> None:
                 conn.execute("UPDATE accounts SET password = ? WHERE username = ?",
                              (hash_password(str(stored)), username))
         conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now(),))
+        conn.execute("""CREATE TABLE IF NOT EXISTS user_files (
+            username TEXT, path TEXT, data BLOB, updated INTEGER, PRIMARY KEY (username, path))""")
+
+
+# ---------------------------------------------------------------------------
+# The browser version of the game, on its own port
+# ---------------------------------------------------------------------------
+WEB_PORT = int(os.environ.get("SKAKAVI_WEB_PORT", "28437"))  # 0 turns it off
+WEB_DIR = os.environ.get("SKAKAVI_WEB_DIR", os.path.join(ROOT, "build", "web", "app", "build", "web"))
+
+
+def web_site():
+    """The built web files, plus the whole API on the same origin (so no CORS, and lobbies are shared)."""
+    from fastapi.staticfiles import StaticFiles
+
+    files = StaticFiles(directory=WEB_DIR, html=True)
+
+    async def site(scope, receive, send):
+        path = scope.get("path", "")
+        if (scope["type"] == "http" and scope["method"] in ("GET", "HEAD")
+                and (path == "/" or os.path.isfile(os.path.join(WEB_DIR, os.path.basename(path))))):
+            await files(scope, receive, send)
+        else:
+            await app(scope, receive, send)
+
+    return site
+
+
+def start_web_server():
+    """Serve :func:`web_site` on ``WEB_PORT`` inside the running event loop; ``None`` if not built."""
+    if not WEB_PORT or not os.path.isfile(os.path.join(WEB_DIR, "index.html")):
+        return None
+    import uvicorn
+
+    class SecondServer(uvicorn.Server):
+        def capture_signals(self):  # the main server handles Ctrl+C / systemd stop
+            return contextlib.nullcontext()
+
+    sock = socket.socket()
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(("0.0.0.0", WEB_PORT))
+    except OSError as exc:
+        sock.close()
+        print(f"[web] port {WEB_PORT} is unavailable: {exc}")
+        return None
+    server = SecondServer(uvicorn.Config(web_site(), lifespan="off"))
+    print(f"[web] game served on port {WEB_PORT}")
+    return server, asyncio.create_task(server.serve(sockets=[sock]))
 
 
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    web_server = start_web_server()
     yield
+    if web_server:
+        web_server[0].should_exit = True
+        await web_server[1]
     for session in list(multiplayer_sessions.values()):
         session.running = False
 
@@ -274,6 +331,77 @@ def auth_logout(authorization: Optional[str] = Header(default=None)):
 def account_exists(username: str) -> bool:
     with db() as conn:
         return conn.execute("SELECT 1 FROM accounts WHERE username = ?", (username,)).fetchone() is not None
+
+
+# ---------------------------------------------------------------------------
+# Cloud save (the player's own files; see game/cloud.py)
+# ---------------------------------------------------------------------------
+SYNC_PATHS = re.compile(
+    r"(settings|achievements|stats|scores)\.json|potato\.png|font\.ttf"
+    r"|replays/[A-Za-z0-9_\-]{1,80}\.json|sounds/(jump|death|score|powerup|music)\.(wav|mp3|ogg)")
+SYNC_MAX_FILE = 8_000_000
+SYNC_MAX_TOTAL = 40_000_000  # per account
+SYNC_MAX_FILES = 1000
+
+
+def merge_file(path: str, old: bytes, new: bytes) -> bytes:
+    """Scores, stats and achievements only ever grow, so two devices are combined instead of overwritten."""
+    try:
+        a, b = json.loads(old), json.loads(new)
+        if path == "scores.json":
+            have = collections.Counter(tuple(row) for row in a)
+            have |= collections.Counter(tuple(row) for row in b)
+            return json.dumps([list(row) for row in have.elements()]).encode()
+        if path == "stats.json":
+            return json.dumps({k: max(a.get(k, 0), b.get(k, 0)) for k in {*a, *b}}).encode()
+        if path == "achievements.json":
+            return json.dumps({"unlocked": list(dict.fromkeys([*a["unlocked"], *b["unlocked"]]))}).encode()
+    except (ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return new
+
+
+class SyncUpload(BaseModel):
+    files: dict[str, str] = Field(default_factory=dict, max_length=SYNC_MAX_FILES)
+    delete: list[str] = Field(default_factory=list, max_length=SYNC_MAX_FILES)
+
+
+@app.get("/sync")
+def sync_download(user: str = Depends(current_user)):
+    if not sync_limiter.allow(user):
+        raise HTTPException(status_code=429, detail="Too many requests")
+    with db() as conn:
+        rows = conn.execute("SELECT path, data FROM user_files WHERE username = ?", (user,)).fetchall()
+    return {"files": {path: base64.b64encode(data).decode("ascii") for path, data in rows}}
+
+
+@app.put("/sync")
+def sync_upload(body: SyncUpload, user: str = Depends(current_user)):
+    if not sync_limiter.allow(user):
+        raise HTTPException(status_code=429, detail="Too many requests")
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for path in body.delete:
+            conn.execute("DELETE FROM user_files WHERE username = ? AND path = ?", (user, path))
+        for path, encoded in body.files.items():
+            if not SYNC_PATHS.fullmatch(path):
+                continue  # ignored, so an odd local file can't block everything else
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Bad file data") from None
+            row = conn.execute("SELECT data FROM user_files WHERE username = ? AND path = ?", (user, path)).fetchone()
+            if row:
+                data = merge_file(path, row[0], data)
+            if len(data) > SYNC_MAX_FILE:
+                continue
+            conn.execute("INSERT OR REPLACE INTO user_files (username, path, data, updated) VALUES (?, ?, ?, ?)",
+                         (user, path, data, now()))
+        count, total = conn.execute("SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0) FROM user_files "
+                                    "WHERE username = ?", (user,)).fetchone()
+        if count > SYNC_MAX_FILES or total > SYNC_MAX_TOTAL:
+            raise HTTPException(status_code=413, detail="Cloud storage is full")
+    return {"status": "ok"}
 
 
 # ---------------------------------------------------------------------------

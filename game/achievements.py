@@ -72,7 +72,7 @@ class AchievementManager:
         return len(DEFINITIONS)
 
 
-def show_achievements_gui():
+async def show_achievements_gui():
     manager = AchievementManager()
     rows = []
     for ach_id, (stat, target) in DEFINITIONS.items():
@@ -80,7 +80,7 @@ def show_achievements_gui():
         status = t("ach.unlocked") if unlocked else f"{min(manager.stats.get(stat, 0), target)}/{target}"
         rows.append((t(f"ach.{ach_id}.title"), t(f"ach.{ach_id}.desc"), status))
     columns = [(t("ach.col_achievement"), 0.30), (t("ach.col_description"), 0.45), (t("ach.col_progress"), 0.25)]
-    pygame_ui.draw_scrollable_list(
+    await pygame_ui.draw_scrollable_list(
         title=t("menu.achievements"), rows=rows, columns=columns,
         extra_info=[t("ach.count", unlocked=manager.get_unlocked_count(), total=manager.get_total_count())],
     )

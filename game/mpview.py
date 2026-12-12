@@ -14,6 +14,7 @@ import pygame
 
 from game import fonts, pygame_ui, render, sim
 from game.i18n import t
+from shared import web
 from shared.multiplayer import MAX_SKIN_BYTES
 
 STATE_COLORS = {
@@ -31,6 +32,11 @@ PANEL_PAD = 8
 # ---------------------------------------------------------------------------
 def encode_skin(surface: pygame.Surface) -> Optional[bytes]:
     """Our potato as a small PNG for the other players, or ``None`` if it can't be made small enough."""
+    if web.IS_WEB:
+        out = io.BytesIO()
+        pygame.image.save(surface, out, "skin.png")
+        raw = out.getvalue()
+        return raw if len(raw) <= MAX_SKIN_BYTES else None
     try:
         from PIL import Image
 

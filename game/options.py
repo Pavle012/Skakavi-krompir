@@ -3,36 +3,48 @@
 import os
 import shutil
 
-from PIL import Image
+import pygame
 
 from game import fonts, i18n, pygame_ui, settings, sim
 from game.i18n import t
-from shared import dependencies
+from shared import dependencies, web
 
 
-def _upload_font():
-    path = pygame_ui.pick_file(t("settings.pick_font"), ((t("settings.font_files"), "*.ttf"), ("*", "*.*")))
+async def _upload_font():
+    path = await pygame_ui.pick_file(t("settings.pick_font"), ((t("settings.font_files"), "*.ttf"), ("*", "*.*")))
     if path:
         shutil.copyfile(path, os.path.join(dependencies.get_user_data_dir(), "font.ttf"))
         fonts.clear()
 
 
-def _upload_image():
-    path = pygame_ui.pick_file(t("settings.pick_potato"), ((t("settings.png_files"), "*.png"), ("*", "*.*")))
+async def _upload_image():
+    path = await pygame_ui.pick_file(t("settings.pick_potato"), ((t("settings.png_files"), "*.png"), ("*", "*.*")))
     if path:
         data_dir = dependencies.get_user_data_dir()
-        shutil.copyfile(path, os.path.join(data_dir, "potato.png"))
-        with Image.open(os.path.join(data_dir, "potato.png")) as img:
+        target = os.path.join(data_dir, "potato.png")
+        if web.IS_WEB:  # phone photos are big: shrink so the file fits in browser storage
+            try:
+                image = pygame.image.load(path)
+            except pygame.error:
+                return
+            factor = min(1.0, 256 / max(image.get_size()))
+            size = (max(1, int(image.get_width() * factor)), max(1, int(image.get_height() * factor)))
+            pygame.image.save(pygame.transform.scale(image, size), target)
+            return
+        shutil.copyfile(path, target)
+        from PIL import Image
+
+        with Image.open(target) as img:
             img.save(os.path.join(data_dir, "potato.ico"), format="ICO", sizes=[(64, 64)])
         dependencies.load_global_icon_pil()
 
 
-def _upload_sound(sound_type):
-    path = pygame_ui.pick_file(t("settings.pick_sound"), ((t("settings.audio_files"), "*.wav *.mp3"), ("*", "*.*")))
+async def _upload_sound(sound_type):
+    path = await pygame_ui.pick_file(t("settings.pick_sound"), ((t("settings.audio_files"), "*.ogg" if web.IS_WEB else "*.wav *.mp3"), ("*", "*.*")))
     if not path:
         return
     dest_dir = dependencies.get_user_sounds_dir()
-    for ext in (".wav", ".mp3"):
+    for ext in (".ogg", ".wav", ".mp3"):
         old = os.path.join(dest_dir, f"{sound_type}{ext}")
         if os.path.exists(old):
             os.remove(old)
@@ -43,7 +55,7 @@ def _labels(prefix, options):
     return {o: t(f"{prefix}.{o}") for o in options}
 
 
-def start() -> None:
+async def start() -> None:
     """Show the settings screen and persist the result. Only settings are reset by 'Reset'."""
     current = settings.to_ui(settings.load(force=True))
 
@@ -93,6 +105,9 @@ def start() -> None:
         {"type": "section", "label": t("settings.sec_danger")},
         {"type": "action", "label": t("settings.reset"), "btn_label": t("settings.reset_btn"), "action": do_reset},
     ]
-    updated = pygame_ui.draw_settings_screen(defs, current)
+    if web.IS_WEB:  # the browser decides window size and frame rate
+        hidden = {"max_fps", "ui_scale", "fullscreen", "discord_rich_presence"}
+        defs = [d for d in defs if d.get("key") not in hidden]
+    updated = await pygame_ui.draw_settings_screen(defs, current)
     settings.save(settings.from_ui(updated))
     i18n.set_language(settings.get("language"))

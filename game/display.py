@@ -18,11 +18,13 @@ Always use ``events()`` / ``mouse_pos()`` instead of ``pygame.event.get()`` /
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import NamedTuple, Optional
 
 import pygame
 
 from game import sim
+from shared import web
 
 BASE = (sim.WIDTH, sim.HEIGHT)
 MAX_CANVAS = (3840, 2160)  # a 4K window at scale 1 still gets a full-size canvas
@@ -82,15 +84,25 @@ _fullscreen = False
 def init(fullscreen: bool = False, scale: float = 1.0) -> pygame.Surface:
     """Create the (resizable) window and the canvas."""
     global _canvas, _fullscreen, _setting, _windowed_size
+    if web.IS_WEB:
+        fullscreen, scale = False, 1.0
     _setting = scale
     _fullscreen = False
     _canvas = None
-    _windowed_size = _window_size_for(scale)
+    _windowed_size = web_window_size(web.window_size()) if web.IS_WEB else _window_size_for(scale)
     _open_window(False)
     _sync()
     if fullscreen:
         set_fullscreen(True)
     return canvas()
+
+
+def web_window_size(browser: tuple[int, int]) -> tuple[int, int]:
+    """A window with the browser's aspect ratio that is at least 800x600 (the page stretches it to fit)."""
+    aspect = max(1, browser[0]) / max(1, browser[1])
+    if aspect >= BASE[0] / BASE[1]:
+        return min(1600, round(BASE[1] * aspect)), BASE[1]
+    return BASE[0], min(1800, round(BASE[0] / aspect))
 
 
 def _window_size_for(scale: float) -> tuple[int, int]:
@@ -139,7 +151,7 @@ def scale_setting() -> float:
 def set_scale(setting: float) -> None:
     """Change the render scale; a windowed game is resized to match (scale x 800x600)."""
     global _setting, _windowed_size
-    if setting == _setting:
+    if web.IS_WEB or setting == _setting:
         return
     _setting = setting
     if not _fullscreen:
@@ -154,7 +166,7 @@ def is_fullscreen() -> bool:
 
 def set_fullscreen(enabled: bool) -> None:
     global _fullscreen, _windowed_size
-    if enabled == _fullscreen:
+    if web.IS_WEB or enabled == _fullscreen:
         return
     if enabled:
         _windowed_size = pygame.display.get_surface().get_size()
@@ -188,14 +200,72 @@ def present() -> None:
         pygame.transform.smoothscale(cv, (plan.out_w, plan.out_h), _scaled)
         window.blit(_scaled, (plan.ox, plan.oy))
     pygame.display.flip()
+    if web.IS_WEB:
+        _web_frame()
+    if on_frame:
+        on_frame()
+
+
+_frames = 0
+on_frame: Optional[Callable[[], None]] = None  # background chores (cloud save)
+
+
+def _web_frame() -> None:
+    """Twice a second or so: follow rotation and resizing."""
+    global _frames, _windowed_size
+    _frames += 1
+    if _frames % 30:
+        return
+    size = web_window_size(web.window_size())
+    if size != _windowed_size:
+        _windowed_size = size
+        _open_window(False)
 
 
 def mouse_pos() -> tuple[int, int]:
     return to_canvas(pygame.mouse.get_pos(), _plan)
 
 
-def events() -> list[pygame.event.Event]:
-    """``pygame.event.get()`` with mouse positions converted to canvas coordinates."""
+DRAG_THRESHOLD = 14    # canvas pixels before a touch counts as a drag instead of a tap
+_press: Optional[pygame.event.Event] = None
+_drag_y: Optional[int] = None
+
+
+def _touch_scroll(incoming: list[pygame.event.Event]) -> list[pygame.event.Event]:
+    """Browser lists: a vertical drag becomes ``MOUSEWHEEL``; a tap is delivered when the finger lifts."""
+    global _press, _drag_y
+    out: list[pygame.event.Event] = []
+    for event in incoming:
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            _press, _drag_y = event, None
+            continue
+        if event.type == pygame.MOUSEMOTION and _press is not None:
+            dx, dy = event.pos[0] - _press.pos[0], event.pos[1] - _press.pos[1]
+            if _drag_y is not None:
+                out.append(pygame.event.Event(pygame.MOUSEWHEEL, x=0, y=(event.pos[1] - _drag_y) / 88))
+                _drag_y = event.pos[1]
+                continue
+            if abs(dy) > DRAG_THRESHOLD and abs(dy) >= abs(dx):
+                _drag_y = event.pos[1]
+                continue
+            if abs(dx) > DRAG_THRESHOLD:   # sideways: a slider, hand it over as a normal press
+                out.append(_press)
+                _press = None
+        if event.type == pygame.MOUSEBUTTONUP and event.button == 1 and _press is not None:
+            if _drag_y is None:
+                out.append(_press)
+            _press = None
+            if _drag_y is not None:
+                continue
+        out.append(event)
+    return out
+
+
+def events(scroll: bool = False) -> list[pygame.event.Event]:
+    """``pygame.event.get()`` with mouse positions converted to canvas coordinates.
+
+    ``scroll=True`` (scrollable screens) lets a finger drag scroll in the browser.
+    """
     out = pygame.event.get()
     _sync()
     for event in out:
@@ -203,4 +273,4 @@ def events() -> list[pygame.event.Event]:
             event.pos = to_canvas(event.pos, _plan)
             if event.type == pygame.MOUSEMOTION:
                 event.rel = (int(event.rel[0] / _plan.scale), int(event.rel[1] / _plan.scale))
-    return out
+    return _touch_scroll(out) if scroll and web.IS_WEB else out

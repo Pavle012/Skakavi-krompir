@@ -2,8 +2,6 @@
 
 from typing import Optional
 
-import requests
-
 from game import pygame_ui, records, sim
 from game.i18n import t
 from shared import friends_client
@@ -59,10 +57,7 @@ def get_leaderboard(mode: str, difficulty: str, day: Optional[str] = None, limit
 
 def get_world_record(mode: str, difficulty: str, day: Optional[str] = None) -> Optional[int]:
     """Top score of a category, or ``None`` when offline / empty."""
-    try:
-        board = get_leaderboard(mode, difficulty, day, limit=1)
-    except requests.RequestException:
-        return None
+    board = get_leaderboard(mode, difficulty, day, limit=1)
     if board:
         return int(board[0]["score"])
     return None
@@ -71,7 +66,7 @@ def get_world_record(mode: str, difficulty: str, day: Optional[str] = None) -> O
 # ---------------------------------------------------------------------------
 # UI
 # ---------------------------------------------------------------------------
-def start() -> None:
+async def start() -> None:
     """Local scores overlay."""
     entries = records.all_scores()
     rows = [
@@ -88,15 +83,15 @@ def start() -> None:
     else:
         extra = [t("scores.none"), t("scores.none_hint")]
 
-    result = pygame_ui.draw_scrollable_list(
+    result = await pygame_ui.draw_scrollable_list(
         title=t("scores.local_title"), rows=rows, columns=columns, extra_info=extra,
         footer_buttons=[{"label": t("scores.public"), "value": "public", "color": (52, 100, 180), "hover": (40, 80, 150)}],
     )
     if result == ("footer", "public"):
-        start_public()
+        await start_public()
 
 
-def start_public(mode: str = "Classic", difficulty: str = "Normal", day: Optional[str] = None) -> None:
+async def start_public(mode: str = "Classic", difficulty: str = "Normal", day: Optional[str] = None) -> None:
     """Public leaderboard overlay with a button to cycle through the categories."""
     categories = [(m, d, None) for m in sim.GAME_MODES for d in sim.DIFFICULTIES]
     categories.append((mode, difficulty, sim.utc_today().isoformat()))
@@ -115,7 +110,7 @@ def start_public(mode: str = "Classic", difficulty: str = "Normal", day: Optiona
             rows = []
             extra = [category_label(mode, difficulty, day),
                      t("scores.fetch_failed") if board is None else t("scores.empty")]
-        result = pygame_ui.draw_scrollable_list(
+        result = await pygame_ui.draw_scrollable_list(
             title=t("scores.public_title"), rows=rows,
             columns=[(t("scores.col_rank"), 0.18), (t("scores.col_score"), 0.27), (t("scores.col_player"), 0.55)],
             extra_info=extra,

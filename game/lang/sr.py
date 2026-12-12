@@ -134,4 +134,9 @@ STRINGS = {
     "lose.err_rejected": "Server je odbio rezultat",
     "lose.score_mismatch": "Server je izbrojao {server} poena (ti si imao {local})",
     "menu.server_mismatch": "Online rezultati su isključeni: server ima drugu verziju igre",
+    "name.guest_note": "Bez naloga se ništa ne čuva.",
+    "cloud.failed": "Učitavanje podataka sa servera nije uspelo.",
+    "cloud.failed2": "Napredak se ne čuva dok se ne učita.",
+    "cloud.retry": "Pokušaj ponovo",
+    "cloud.offline": "Igraj bez čuvanja",
 }

@@ -8,13 +8,17 @@ somebody pull ahead instead of making them drift out of sync.  Potato skins are 
 in every state update.
 """
 
+import asyncio
 import base64
 import json
 import threading
 import time
 from typing import Optional
 
-from shared import friends_client, wsclient
+from shared import friends_client, web
+
+if not web.IS_WEB:  # needs raw sockets and ssl
+    from shared import wsclient
 
 SEND_INTERVAL = 1 / 30  # state updates are throttled to 30 Hz
 MAX_SKIN_BYTES = 30000  # keep in sync with server.MAX_SKIN_BYTES
@@ -84,9 +88,13 @@ class GameClient:
 
     def connect(self) -> bool:
         try:
-            self.socket = wsclient.create_connection(friends_client.multiplayer_websocket_url(self.session_id), timeout=5)
+            url = friends_client.multiplayer_websocket_url(self.session_id)
+            self.socket = web.BrowserSocket(url) if web.IS_WEB else wsclient.create_connection(url, timeout=5)
             self.running = True
-            threading.Thread(target=self.listen_loop, daemon=True).start()
+            if web.IS_WEB:
+                self._listener = asyncio.create_task(self.listen_async())
+            else:
+                threading.Thread(target=self.listen_loop, daemon=True).start()
             join = {"type": "join", "name": self.name}
             if self.admin_key:
                 join["admin_key"] = self.admin_key
@@ -98,6 +106,23 @@ class GameClient:
             self.last_error = str(exc)
             self.connection_error = True
             return False
+
+    async def listen_async(self) -> None:
+        """Browser version of :meth:`listen_loop`: check for messages once per frame."""
+        while self.running:
+            messages, closed = self.socket.poll()
+            for data in messages:
+                if not self.running:
+                    break
+                try:
+                    self.process_packet(json.loads(data))
+                except Exception as exc:
+                    print(f"[Client] Bad packet: {exc}")
+            if closed and self.running:
+                self.connection_error = True
+                break
+            await asyncio.sleep(1 / 60)
+        self.disconnect()
 
     def listen_loop(self) -> None:
         while self.running:

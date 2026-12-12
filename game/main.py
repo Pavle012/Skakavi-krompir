@@ -1,6 +1,7 @@
 """Entry point of the game (also the Nuitka build target): ``python game/main.py``."""
 
 import argparse
+import asyncio
 import os
 import sys
 
@@ -20,7 +21,7 @@ def main() -> None:
         dependencies.set_custom_data_dir(args.data_dir)
 
     from game import app
-    app.main()
+    asyncio.run(app.main())
 
 
 if __name__ == "__main__":

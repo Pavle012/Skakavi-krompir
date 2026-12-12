@@ -7,6 +7,7 @@ coordinates from ``display.events()`` / ``display.mouse_pos()`` are logical.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import math
 
@@ -14,6 +15,7 @@ import pygame
 
 from game import display, fonts, fx
 from game.i18n import t
+from shared import web
 
 font = fonts.font
 
@@ -118,8 +120,11 @@ def union_rect(rects):
     return rects[0].unionall(rects[1:]) if len(rects) > 1 else rects[0]
 
 
-def pick_file(title="Select File", filetypes=(("All files", "*.*"),)):
+async def pick_file(title="Select File", filetypes=(("All files", "*.*"),)):
     """Open a native OS file-picker dialog. Returns the path or ''."""
+    if web.IS_WEB:
+        extensions = [p[1:] for _label, patterns in filetypes for p in patterns.split() if p != "*.*"]
+        return await web.pick_file(title, extensions, t("common.cancel"))
     try:
         import tkinter as tk
         from tkinter import filedialog
@@ -141,13 +146,16 @@ def _blink(timer_ms: float) -> bool:
 # ---------------------------------------------------------------------------
 # Text input
 # ---------------------------------------------------------------------------
-def draw_text_input(title, prompt, default="", password=False, max_len=64, hint=None):
+async def draw_text_input(title, prompt, default="", password=False, max_len=64, hint=None):
     """Blocking text-entry dialog. Returns the text, or None if cancelled."""
+    if web.IS_WEB:
+        return await web.prompt(f"{title}: {prompt}", default, password, max_len,
+                                t("common.ok"), t("common.cancel"))
     with key_repeat():
-        return _text_input(title, prompt, default, password, max_len, hint)
+        return await _text_input(title, prompt, default, password, max_len, hint)
 
 
-def _text_input(title, prompt, default, password, max_len, hint):
+async def _text_input(title, prompt, default, password, max_len, hint):
     screen = get_screen()
     sw, _sh = screen.get_size()
     box_rect = center_box(screen, min(560, sw - 60), 240)
@@ -186,6 +194,7 @@ def _text_input(title, prompt, default, password, max_len, hint):
         popin.apply(screen)
         display.present()
         clock.tick(60)
+        await asyncio.sleep(0)  # let the browser draw and deliver input
 
         for event in display.events():
             if event.type == pygame.QUIT:
@@ -204,7 +213,7 @@ def _text_input(title, prompt, default, password, max_len, hint):
 # ---------------------------------------------------------------------------
 # Scrollable list
 # ---------------------------------------------------------------------------
-def draw_scrollable_list(title, rows, columns, action_buttons_per_row=None, close_label=None,
+async def draw_scrollable_list(title, rows, columns, action_buttons_per_row=None, close_label=None,
                          extra_info=None, footer_buttons=None):
     """Show a scrollable table dialog (mouse or keyboard).
 
@@ -217,10 +226,10 @@ def draw_scrollable_list(title, rows, columns, action_buttons_per_row=None, clos
     Returns ``(row_index, value)`` for a row button, ``("footer", value)`` for a footer button, or ``None``.
     """
     with key_repeat():
-        return _scrollable_list(title, rows, columns, action_buttons_per_row, close_label, extra_info, footer_buttons)
+        return await _scrollable_list(title, rows, columns, action_buttons_per_row, close_label, extra_info, footer_buttons)
 
 
-def _scrollable_list(title, rows, columns, action_buttons_per_row, close_label, extra_info, footer_buttons):
+async def _scrollable_list(title, rows, columns, action_buttons_per_row, close_label, extra_info, footer_buttons):
     screen = get_screen()
     sw, sh = screen.get_size()
     background = screen.copy()
@@ -359,12 +368,13 @@ def _scrollable_list(title, rows, columns, action_buttons_per_row, close_label, 
         popin.apply(screen)
         display.present()
         clock.tick(60)
+        await asyncio.sleep(0)  # let the browser draw and deliver input
 
-        for event in display.events():
+        for event in display.events(scroll=True):
             if event.type == pygame.QUIT:
                 return None
             if event.type == pygame.MOUSEWHEEL:
-                scroll_offset = max(0, min(max_scroll, scroll_offset - event.y * ROW_H * 2))
+                scroll_offset = max(0, min(max_scroll, scroll_offset - event.y * ROW_H * 2))  # y is fractional for touch
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 if close_rect.collidepoint(event.pos):
                     return None
@@ -487,7 +497,7 @@ def _adjust(d, values, direction):
         values[key] = str(round(max(lo, min(hi, cur + direction * (hi - lo) / 20)), 3))
 
 
-def draw_settings_screen(settings_defs, current_values):
+async def draw_settings_screen(settings_defs, current_values):
     """Settings dialog. ``current_values`` (str -> str) is modified in place and returned.
 
     Row types: section, int, float, select (with optional ``labels`` mapping), bool, slider, action,
@@ -497,10 +507,10 @@ def draw_settings_screen(settings_defs, current_values):
     switch, runs an action or starts key capture, Escape closes.
     """
     with key_repeat():
-        return _settings_screen(settings_defs, current_values)
+        return await _settings_screen(settings_defs, current_values)
 
 
-def _settings_screen(settings_defs, current_values):
+async def _settings_screen(settings_defs, current_values):
     screen = get_screen()
     sw, sh = screen.get_size()
     background = screen.copy()
@@ -670,8 +680,9 @@ def _settings_screen(settings_defs, current_values):
         popin.apply(screen)
         display.present()
         clock.tick(60)
+        await asyncio.sleep(0)  # let the browser draw and deliver input
 
-        for event in display.events():
+        for event in display.events(scroll=True):
             if event.type == pygame.QUIT:
                 return current_values
             if event.type == pygame.KEYDOWN:
@@ -708,7 +719,7 @@ def _settings_screen(settings_defs, current_values):
                     if d["type"] in ("bool", "select"):
                         _adjust(d, current_values, 1)
                     elif d["type"] == "action" and d.get("action"):
-                        d["action"]()
+                        await web.call(d["action"]())
                     elif d["type"] == "key":
                         capturing = d.get("key")
             if event.type == pygame.MOUSEWHEEL:
@@ -746,7 +757,7 @@ def _settings_screen(settings_defs, current_values):
                     _update_slider(d, current_values, event.pos, rects["slider"])
                 elif kind == "action" and rects["action"].collidepoint(event.pos):
                     if d.get("action"):
-                        d["action"]()
+                        await web.call(d["action"]())
                 elif kind == "key" and rects["key"].collidepoint(event.pos):
                     capturing = key
 

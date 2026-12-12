@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
-import time
 from collections.abc import Callable
 from typing import Optional
 
 import pygame
 
-from game import display, fx, pygame_ui
+from game import cloud, display, fx, pygame_ui
 from game.i18n import t
 from game.pygame_ui import BTN_BLUE, BTN_GOLD, BTN_GREEN, BTN_PURPLE, BTN_RED
-from shared import friends_client, multiplayer
+from shared import friends_client, multiplayer, web
 from shared.version import __version__
 
 WHITE = (255, 255, 255)
@@ -26,13 +26,13 @@ def button(label: str, colors, action):
 # ---------------------------------------------------------------------------
 # Overlay runner
 # ---------------------------------------------------------------------------
-def run_overlay(*args, **kwargs):
+async def run_overlay(*args, **kwargs):
     """Blocking menu (see :func:`_run_overlay`); holding an arrow key repeats while it is open."""
     with pygame_ui.key_repeat():
-        return _run_overlay(*args, **kwargs)
+        return await _run_overlay(*args, **kwargs)
 
 
-def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=None, on_enter=None,
+async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=None, on_enter=None,
                 per_frame: Optional[Callable] = None, background: Optional[Callable] = None,
                 dim: int = 150, wave_title: bool = False, footer_left: str = "", footer_right: str = "",
                 footer_center: "str | Callable" = "", default_focus: int = 0):
@@ -137,13 +137,14 @@ def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=No
         popin.apply(screen)
         display.present()
         clock.tick(60)
+        await asyncio.sleep(0)  # let the browser draw and deliver input
 
         for event in display.events():
             if event.type == pygame.QUIT:
                 return "exit"
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE and on_esc:
-                    res = on_esc()
+                    res = await web.call(on_esc())
                     if res:
                         return res
                 elif n and event.key in (pygame.K_DOWN, pygame.K_RIGHT, pygame.K_TAB):
@@ -157,54 +158,67 @@ def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=No
                     focus = n - 1
                 elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                     action = button_defs[focus][3] if 0 <= focus < n else on_enter
-                    res = action() if action else None
+                    res = await web.call(action()) if action else None
                     if res:
                         return res
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 for rect, bdef in zip(rects, button_defs):
                     if rect.collidepoint(event.pos):
-                        res = bdef[3]()
+                        res = await web.call(bdef[3]())
                         if res:
                             return res
                         break
 
 
-def message(title: str, lines: list[str], ok_label: Optional[str] = None, error: bool = False) -> None:
+async def message(title: str, lines: list[str], ok_label: Optional[str] = None, error: bool = False) -> None:
     """Small blocking notice with a single OK button."""
     colors = BTN_RED if error else BTN_BLUE
-    run_overlay(title, lines, [button(ok_label or t("common.ok"), colors, lambda: "ok")],
+    await run_overlay(title, lines, [button(ok_label or t("common.ok"), colors, lambda: "ok")],
                 on_esc=lambda: "ok", on_enter=lambda: "ok")
 
 
 # ---------------------------------------------------------------------------
 # Account helpers
 # ---------------------------------------------------------------------------
-def ensure_signed_in(app) -> bool:
+async def ensure_signed_in(app) -> bool:
     """Make sure friends/chat can be used; prompts for a login if needed."""
     if friends_client.is_signed_in():
         return True
-    message(t("account.title"), [t("account.needed")])
-    username = pygame_ui.draw_text_input(t("account.title"), t("name.label"), default=app.name, max_len=24)
+    await message(t("account.title"), [t("account.needed")])
+    username = await pygame_ui.draw_text_input(t("account.title"), t("name.label"), default=app.name, max_len=24)
     if not username:
         return False
-    password = pygame_ui.draw_text_input(t("account.title"), t("name.password"), password=True)
+    password = await pygame_ui.draw_text_input(t("account.title"), t("name.password"), password=True)
     if not password:
         return False
     result = friends_client.login(username.strip(), password)
     if result == friends_client.AUTH_UNKNOWN:
-        confirm = run_overlay(t("account.title"), [t("account.create_q", name=username.strip())], [
+        confirm = await run_overlay(t("account.title"), [t("account.create_q", name=username.strip())], [
             button(t("account.create"), BTN_GREEN, lambda: "yes"), button(t("common.cancel"), BTN_RED, lambda: "no")],
             on_esc=lambda: "no")
         if confirm != "yes":
             return False
         result = friends_client.register(username.strip(), password)
     if result != friends_client.AUTH_OK:
-        message(t("account.title"), [t("name.err_server") if result == friends_client.AUTH_ERROR else t("account.failed")],
+        await message(t("account.title"), [t("name.err_server") if result == friends_client.AUTH_ERROR else t("account.failed")],
                 error=True)
         return False
     app.name = username.strip()
-    friends_client.save_session()
+    if friends_client.remembered_login():
+        friends_client.save_session(app.name)
+    await sync_cloud(app)
     return True
+
+
+async def sync_cloud(app) -> None:
+    """Download the account's saved data and apply it; offer to retry while the server is unreachable."""
+    while friends_client.is_signed_in() and not cloud.pull():
+        choice = await run_overlay(t("account.title"), [t("cloud.failed"), t("cloud.failed2")], [
+            button(t("cloud.retry"), BTN_GREEN, lambda: "retry"),
+            button(t("cloud.offline"), BTN_RED, lambda: "offline")], on_esc=lambda: "offline")
+        if choice != "retry":
+            return
+    app.load_profile()
 
 
 class _Poller:
@@ -214,7 +228,18 @@ class _Poller:
         self.fn, self.interval = fn, interval
         self.value = []
         self._stop = threading.Event()
-        threading.Thread(target=self._run, daemon=True).start()
+        if web.IS_WEB:
+            self._task = asyncio.create_task(self._run_async())
+        else:
+            threading.Thread(target=self._run, daemon=True).start()
+
+    async def _run_async(self):
+        while not self._stop.is_set():
+            try:
+                self.value = self.fn()
+            except Exception:
+                pass
+            await asyncio.sleep(self.interval)
 
     def _run(self):
         while not self._stop.is_set():
@@ -231,13 +256,13 @@ class _Poller:
 # ---------------------------------------------------------------------------
 # Chat
 # ---------------------------------------------------------------------------
-def show_chat_screen(app) -> None:
-    if not ensure_signed_in(app):
+async def show_chat_screen(app) -> None:
+    if not await ensure_signed_in(app):
         return
     me = friends_client.current_user() or app.name
     friends = friends_client.list_friends()
     if not friends:
-        message(t("chat.title"), [t("chat.need_friends")])
+        await message(t("chat.title"), [t("chat.need_friends")])
         return
 
     screen = pygame_ui.get_screen()
@@ -321,6 +346,7 @@ def show_chat_screen(app) -> None:
             popin.apply(screen)
             display.present()
             clock.tick(60)
+            await asyncio.sleep(0)  # let the browser draw and deliver input
 
             for event in display.events():
                 if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
@@ -340,6 +366,12 @@ def show_chat_screen(app) -> None:
                     clicked = next((f for idx, f in enumerate(friends) if row_rect(idx).collidepoint(event.pos)), None)
                     if clicked:
                         selected, draft = clicked, ""
+                    elif web.IS_WEB and input_rect.collidepoint(event.pos):
+                        typed = await web.prompt(t("chat.title"), draft, False, 500,
+                                                 t("chat.send"), t("common.cancel"))
+                        if typed is not None:
+                            draft = typed
+                            send()
                     elif send_rect.collidepoint(event.pos):
                         send()
                     elif back_rect.collidepoint(event.pos):
@@ -352,8 +384,8 @@ def show_chat_screen(app) -> None:
 # ---------------------------------------------------------------------------
 # Friends
 # ---------------------------------------------------------------------------
-def show_friends_menu() -> Optional[str]:
-    return run_overlay(t("friends.title"), [t("friends.subtitle")], [
+async def show_friends_menu() -> Optional[str]:
+    return await run_overlay(t("friends.title"), [t("friends.subtitle")], [
         button(t("friends.view"), BTN_BLUE, lambda: "view"),
         button(t("friends.inbox"), BTN_GOLD, lambda: "inbox"),
         button(t("friends.hosts"), BTN_GREEN, lambda: "hosts"),
@@ -362,30 +394,30 @@ def show_friends_menu() -> Optional[str]:
     ], on_esc=lambda: "back")
 
 
-def show_friend_list() -> None:
+async def show_friend_list() -> None:
     friends = friends_client.list_friends()
     if not friends:
-        message(t("friends.title"), [t("friends.none")])
+        await message(t("friends.title"), [t("friends.none")])
         return
-    pygame_ui.draw_scrollable_list(t("friends.title"), [(f,) for f in friends], [(t("friends.col_friend"), 1.0)],
+    await pygame_ui.draw_scrollable_list(t("friends.title"), [(f,) for f in friends], [(t("friends.col_friend"), 1.0)],
                                    close_label=t("common.back"))
 
 
-def show_add_friend() -> None:
-    target = pygame_ui.draw_text_input(t("friends.add"), t("friends.add_prompt"), max_len=24)
+async def show_add_friend() -> None:
+    target = await pygame_ui.draw_text_input(t("friends.add"), t("friends.add_prompt"), max_len=24)
     if not target:
         return
     ok = friends_client.send_friend_request(target.strip())
-    message(t("friends.request_title"), [t("friends.sent", name=target) if ok else t("friends.send_failed")], error=not ok)
+    await message(t("friends.request_title"), [t("friends.sent", name=target) if ok else t("friends.send_failed")], error=not ok)
 
 
-def show_friend_inbox() -> None:
+async def show_friend_inbox() -> None:
     pending = friends_client.list_pending_requests()
     if not pending:
-        message(t("friends.inbox"), [t("friends.no_pending")])
+        await message(t("friends.inbox"), [t("friends.no_pending")])
         return
     rows = [(p.get("requester"), p.get("message") or "") for p in pending]
-    sel = pygame_ui.draw_scrollable_list(
+    sel = await pygame_ui.draw_scrollable_list(
         t("friends.inbox"), rows, [(t("friends.col_requester"), 0.4), (t("friends.col_message"), 0.6)],
         action_buttons_per_row=[
             {"label": t("friends.accept"), "color": (46, 204, 113), "hover": (39, 174, 96), "value": "accept"},
@@ -398,16 +430,16 @@ def show_friend_inbox() -> None:
     ok = (friends_client.accept_friend(requester) if action == "accept"
           else friends_client.reject_friend_request(requester))
     key = ("friends.accepted" if action == "accept" else "friends.rejected") if ok else "friends.action_failed"
-    message(t("friends.inbox"), [t(key, name=requester)], error=not ok)
+    await message(t("friends.inbox"), [t(key, name=requester)], error=not ok)
 
 
-def show_friend_hosts() -> Optional[str]:
+async def show_friend_hosts() -> Optional[str]:
     hosts = friends_client.list_friend_hosts()
     if not hosts:
-        message(t("friends.hosts_title"), [t("friends.no_hosts")])
+        await message(t("friends.hosts_title"), [t("friends.no_hosts")])
         return None
     rows = [(h.get("host_name") or "", h.get("owner") or "", h.get("description") or "") for h in hosts]
-    sel = pygame_ui.draw_scrollable_list(
+    sel = await pygame_ui.draw_scrollable_list(
         t("friends.hosts_title"), rows,
         [(t("friends.col_host"), 0.4), (t("friends.col_owner"), 0.25), (t("friends.col_desc"), 0.35)],
         action_buttons_per_row=[{"label": t("friends.connect"), "color": (46, 204, 113), "hover": (39, 174, 96),
@@ -421,7 +453,7 @@ def show_friend_hosts() -> Optional[str]:
 # ---------------------------------------------------------------------------
 # Multiplayer
 # ---------------------------------------------------------------------------
-def show_players(client: multiplayer.GameClient) -> None:
+async def show_players(client: multiplayer.GameClient) -> None:
     """Everyone in the lobby with their state; the host gets a Kick button on every other row."""
     while True:
         roster = client.roster()
@@ -431,7 +463,7 @@ def show_players(client: multiplayer.GameClient) -> None:
             rows.append((name, t(f"mp.state_{r['state']}"), str(r.get("score", 0))))
         kick = [{"label": t("mp.kick"), "color": (231, 76, 60), "hover": (192, 57, 43), "value": "kick"}] \
             if client.is_admin else None
-        sel = pygame_ui.draw_scrollable_list(
+        sel = await pygame_ui.draw_scrollable_list(
             t("lobby.players", count=len(rows)), rows,
             [(t("mp.col_player"), 0.5), (t("mp.col_state"), 0.3), (t("mp.col_score"), 0.2)],
             action_buttons_per_row=kick, close_label=t("common.back"))
@@ -440,16 +472,16 @@ def show_players(client: multiplayer.GameClient) -> None:
         row_idx, _action = sel
         if not roster[row_idx]["is_you"]:
             client.admin_kick(roster[row_idx]["id"])
-            time.sleep(0.25)  # let the server's next state update drop them from the list
+            await asyncio.sleep(0.25)  # let the server's next state update drop them from the list
 
 
-def show_lobby_screen(app, client: multiplayer.GameClient, is_admin: bool):
+async def show_lobby_screen(app, client: multiplayer.GameClient, is_admin: bool):
     def on_start():
         if is_admin:
             client.admin_start()
 
-    def on_players():
-        show_players(client)
+    async def on_players():
+        await show_players(client)
 
     def leave():
         app.leave_multiplayer()
@@ -477,29 +509,29 @@ def show_lobby_screen(app, client: multiplayer.GameClient, is_admin: bool):
         buttons.append(button(t("lobby.start"), BTN_GREEN, on_start))
     buttons.append(button(t("lobby.players_btn"), BTN_BLUE, on_players))
     buttons.append(button(t("lobby.disconnect"), BTN_RED, leave))
-    return run_overlay(t("lobby.title"), info, buttons, on_esc=leave, per_frame=lobby_callback)
+    return await run_overlay(t("lobby.title"), info, buttons, on_esc=leave, per_frame=lobby_callback)
 
 
-def _join(app, session_id: str, admin_key: Optional[str] = None):
+async def _join(app, session_id: str, admin_key: Optional[str] = None):
     client = multiplayer.GameClient(session_id, app.name, admin_key)
     client.skin_png = app.potato_png  # the others see our potato, not their own
     if client.connect():
         app.mp_client = client
-        return show_lobby_screen(app, client, bool(admin_key))
-    message(t("mp.title"), [t("mp.connect_failed"), client.last_error[:60]] if client.last_error else [t("mp.connect_failed")], error=True)
+        return await show_lobby_screen(app, client, bool(admin_key))
+    await message(t("mp.title"), [t("mp.connect_failed"), client.last_error[:60]] if client.last_error else [t("mp.connect_failed")], error=True)
     return None
 
 
-def join_session(app, session_id: str):
+async def join_session(app, session_id: str):
     """Join someone else's lobby (also used for Discord invites)."""
-    return _join(app, session_id)
+    return await _join(app, session_id)
 
 
-def handle_multiplayer(app) -> Optional[str]:
+async def handle_multiplayer(app) -> Optional[str]:
     """Multiplayer hub. Returns ``"start"`` when a game should begin, else ``None``."""
     app.discord.update(t("presence.mp"), t("presence.browsing"))
     while True:
-        choice = run_overlay(t("mp.title"), [t("mp.subtitle")], [
+        choice = await run_overlay(t("mp.title"), [t("mp.subtitle")], [
             button(t("mp.host"), BTN_BLUE, lambda: "create"),
             button(t("mp.join_code"), BTN_GREEN, lambda: "code"),
             button(t("mp.chat"), BTN_PURPLE, lambda: "chat"),
@@ -509,34 +541,34 @@ def handle_multiplayer(app) -> Optional[str]:
         if choice in ("back", "kicked", "exit", None):
             return None
         if choice == "chat":
-            show_chat_screen(app)
+            await show_chat_screen(app)
         elif choice == "create":
             host = multiplayer.SessionHost(app.name)
             if not host.start(owner=app.name, host_name=f"{app.name}'s host"):
-                message(t("mp.title"), [t("mp.host_failed")], error=True)
+                await message(t("mp.title"), [t("mp.host_failed")], error=True)
                 continue
             app.mp_host = host
-            if _join(app, host.session_id, host.admin_key) == "start":
+            if await _join(app, host.session_id, host.admin_key) == "start":
                 return "start"
             app.leave_multiplayer()
         elif choice == "code":
-            code = pygame_ui.draw_text_input(t("mp.join_code"), t("mp.code_prompt"), max_len=64)
-            if code and _join(app, code.strip()) == "start":
+            code = await pygame_ui.draw_text_input(t("mp.join_code"), t("mp.code_prompt"), max_len=64)
+            if code and await _join(app, code.strip()) == "start":
                 return "start"
-        elif choice == "friends" and ensure_signed_in(app):
+        elif choice == "friends" and await ensure_signed_in(app):
             while True:
-                sub = show_friends_menu()
+                sub = await show_friends_menu()
                 if sub in (None, "back", "exit"):
                     break
                 if sub == "view":
-                    show_friend_list()
+                    await show_friend_list()
                 elif sub == "inbox":
-                    show_friend_inbox()
+                    await show_friend_inbox()
                 elif sub == "add":
-                    show_add_friend()
+                    await show_add_friend()
                 elif sub == "hosts":
-                    session_id = show_friend_hosts()
-                    if session_id and _join(app, session_id) == "start":
+                    session_id = await show_friend_hosts()
+                    if session_id and await _join(app, session_id) == "start":
                         return "start"
 
 

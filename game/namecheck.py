@@ -1,18 +1,31 @@
 """Name entry screen with an optional online account (sign in / sign up)."""
 
+import asyncio
 import sys
 
 import pygame
 
 from game import display, fx, pygame_ui, settings
 from game.i18n import t
-from shared import friends_client
+from shared import friends_client, web
 
 MAX_PASS_LEN = 64
 TEXT_FIELDS = ("name", "password")
 
 
+def _forget(online: bool) -> None:
+    """"Remember me" was left unchecked: drop what this device had, keeping a fresh sign-in in memory."""
+    if online:
+        token, user = friends_client._token, friends_client._username
+        friends_client.forget_login()
+        friends_client.set_session(user, token)
+    else:
+        friends_client.forget_login()
+
+
 def _quit():
+    if web.IS_WEB:  # a web page can't close itself
+        return
     pygame.quit()
     sys.exit()
 
@@ -26,7 +39,7 @@ def _auth_error(code: str) -> str:
     }.get(code, "name.err_server"))
 
 
-def getname() -> str:
+async def getname() -> str:
     """Blocking name screen; returns the chosen name (and may sign in).
 
     Keyboard: Tab / Up / Down move between the fields, checkboxes and buttons (Shift+Tab goes back),
@@ -35,10 +48,10 @@ def getname() -> str:
     if not pygame.get_init():
         pygame.init()
     with pygame_ui.key_repeat():
-        return _getname()
+        return await _getname()
 
 
-def _getname() -> str:
+async def _getname() -> str:
     screen = display.canvas()
 
     text = ""
@@ -89,8 +102,10 @@ def _getname() -> str:
                 confirm_create = False
                 error = _auth_error(result)
                 return None
-            if remember:
-                friends_client.save_session()
+        if remember:
+            friends_client.save_session(name)
+        else:
+            _forget(online)
         settings.set_value("name", name)
         settings.set_value("remember_name", remember)
         return name
@@ -148,16 +163,21 @@ def _getname() -> str:
         checkbox(online_rect, t("name.online"), online, "online")
         checkbox(remember_rect, t("name.remember"), remember, "remember")
 
+        if not online and not error:
+            screen.blit(pygame_ui.font(14).render(t("name.guest_note"), True, (255, 205, 130)), (box.x + 24, y + 66))
         if error:
             screen.blit(pygame_ui.font(16).render(error, True, (255, 150, 130)), (box.x + 24, y + 66))
 
         bw = (box.w - 56) // 2
         save_rect = pygame.Rect(box.x + 24, box.bottom - 92, bw, 38)
         exit_rect = pygame.Rect(save_rect.right + 8, box.bottom - 92, bw, 38)
+        if web.IS_WEB:
+            save_rect.w, exit_rect.size = box.w - 48, (0, 0)
         pygame_ui.draw_button(screen, save_rect, t("name.save"), (36, 140, 70), (46, 180, 100),
                               1.0 if focus == "save" else 0.0, 22)
-        pygame_ui.draw_button(screen, exit_rect, t("name.exit"), (160, 40, 40), (200, 60, 50),
-                              1.0 if focus == "exit" else 0.0, 22)
+        if not web.IS_WEB:
+            pygame_ui.draw_button(screen, exit_rect, t("name.exit"), (160, 40, 40), (200, 60, 50),
+                                  1.0 if focus == "exit" else 0.0, 22)
         if focus in ("save", "exit"):
             pygame_ui.draw_focus(screen, save_rect if focus == "save" else exit_rect, radius=10)
         pygame_ui.blit_center(screen, pygame_ui.font(16).render(t("name.hint"), True, (130, 130, 150)),
@@ -166,6 +186,7 @@ def _getname() -> str:
         popin.apply(screen)
         display.present()
         clock.tick(60)
+        await asyncio.sleep(0)  # let the browser draw and deliver input
 
         for event in display.events():
             if event.type == pygame.QUIT:
@@ -211,8 +232,16 @@ def _getname() -> str:
                     focus = "remember"
                 elif online and pass_rect.collidepoint(event.pos):
                     focus = "password"
+                    if web.IS_WEB:
+                        typed = await web.prompt(t("name.password"), password, True, MAX_PASS_LEN,
+                                                 t("common.ok"), t("common.cancel"))
+                        password, confirm_create = password if typed is None else typed, False
                 elif name_rect.collidepoint(event.pos):
                     focus = "name"
+                    if web.IS_WEB:
+                        typed = await web.prompt(t("name.label"), text, False, settings.MAX_NAME_LEN,
+                                                 t("common.ok"), t("common.cancel"))
+                        text, confirm_create = text if typed is None else typed, False
                 elif save_rect.collidepoint(event.pos):
                     result = submit()
                     if result:

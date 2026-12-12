@@ -9,10 +9,13 @@ import os
 import shutil
 import sys
 
+from shared import web
+
 # PIL is imported lazily inside functions to keep start-up light.
 
 global_icon_pil_image = None  # only global PIL Image
 custom_data_dir = None
+device_dir = None  # set by game.cloud: the one place that survives between runs
 
 APP_NAME = "SkakaviKrompir"
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21,6 +24,15 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def set_custom_data_dir(path):
     global custom_data_dir
     custom_data_dir = path
+
+
+def set_device_dir(path):
+    global device_dir
+    device_dir = path
+
+
+def get_device_dir():
+    return device_dir or get_user_data_dir()
 
 
 def is_compiled():
@@ -47,6 +59,8 @@ def get_user_data_dir():
     """Per-user data directory (created on demand)."""
     if custom_data_dir:
         data_dir = custom_data_dir
+    elif web.IS_WEB:
+        data_dir = web.DATA_DIR
     elif sys.platform == "win32":
         data_dir = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP_NAME)
     else:
@@ -68,7 +82,7 @@ def get_user_sounds_dir():
     return path
 
 
-def find_sound(stem, extensions=(".wav", ".mp3")):
+def find_sound(stem, extensions=(".ogg", ".wav", ".mp3") if web.IS_WEB else (".wav", ".mp3", ".ogg")):
     """Path of a custom or bundled sound called ``stem`` (custom ones win), or None."""
     for directory in (get_user_sounds_dir(), get_assets_dir()):
         for ext in extensions:
@@ -95,13 +109,15 @@ def get_global_icon_pil():
 
 def load_global_icon_pil():
     global global_icon_pil_image
+    if web.IS_WEB:
+        return
     from PIL import Image  # lazy import
     icon_path = get_potato_path()
     if not os.path.exists(icon_path):
         icon_path = resource_path("assets/potato.png")
     if os.path.exists(icon_path):
         global_icon_pil_image = Image.open(icon_path)
-        ico_path = os.path.join(get_user_data_dir(), "potato.ico")
+        ico_path = os.path.join(get_device_dir(), "potato.ico")
         if not os.path.exists(ico_path):
             global_icon_pil_image.save(ico_path, format="ICO", sizes=[(256, 256)])
     else:
@@ -142,5 +158,5 @@ def create_shortcut():
     shortcut = Dispatch("WScript.Shell").CreateShortCut(shortcut_path)
     shortcut.Targetpath = sys.executable
     shortcut.WorkingDirectory = os.path.dirname(sys.executable)
-    shortcut.IconLocation = os.path.join(get_user_data_dir(), "potato.ico")
+    shortcut.IconLocation = os.path.join(get_device_dir(), "potato.ico")
     shortcut.save()

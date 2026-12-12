@@ -2,3 +2,5 @@
 fastapi==0.165.1
 uvicorn==0.55.0
 websockets==17.4
+# builds the browser version (tools/build_web.py)
+pygbag==0.9.3
