@@ -9,11 +9,13 @@ import json
 import os
 from typing import Optional
 
-import requests
+from shared import dependencies, web
 
-from shared import dependencies
+if not web.IS_WEB:  # not available (or needed) in the browser
+    import requests
 
-DIRECTORY_URL = "https://dragon-honest-directly.ngrok-free.app"
+# The web build is served by server.py itself, so it talks to wherever it was loaded from.
+DIRECTORY_URL = web.origin() if web.IS_WEB else "https://dragon-honest-directly.ngrok-free.app"
 TIMEOUT = 6
 
 _token: Optional[str] = None
@@ -44,6 +46,14 @@ def set_session(username: str, token: str) -> None:
 def clear_session() -> None:
     global _token, _username
     _token = _username = None
+
+
+def forget_login() -> None:
+    """Remove the remembered login from this device."""
+    clear_session()
+    if web.IS_WEB:
+        web.js().remove(_WEB_KEY)
+        return
     try:
         os.remove(_session_path())
     except OSError:
@@ -58,36 +68,54 @@ def is_signed_in() -> bool:
     return bool(_token)
 
 
+_WEB_KEY = "skakavi-login"
+
+
 def _session_path() -> str:
-    return os.path.join(dependencies.get_user_data_dir(), "session.json")
+    return os.path.join(dependencies.get_device_dir(), "session.json")
 
 
-def save_session() -> None:
-    if not _token:
+def remembered_login() -> dict:
+    """``{"name": ..., "username": ..., "token": ...}`` as saved on this device (empty if none)."""
+    try:
+        if web.IS_WEB:
+            raw = str(web.js().get(_WEB_KEY))
+        else:
+            with open(_session_path(), encoding="utf-8") as fh:
+                raw = fh.read()
+        data = json.loads(raw)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_session(name: Optional[str] = None) -> None:
+    """Remember the player's name and, when signed in, the session token."""
+    data = {"name": name or remembered_login().get("name") or _username}
+    if _token:
+        data.update(username=_username, token=_token)
+    if web.IS_WEB:
+        web.js().set(_WEB_KEY, json.dumps(data))
         return
     try:
         with open(_session_path(), "w", encoding="utf-8") as fh:
-            json.dump({"username": _username, "token": _token}, fh)
+            json.dump(data, fh)
         os.chmod(_session_path(), 0o600)
     except OSError:
         pass
 
 
 def restore_session(username: str) -> bool:
-    """Reuse a saved token for ``username`` if the server still accepts it."""
-    try:
-        with open(_session_path(), encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return False
+    """Reuse the saved token, unless the server rejects it (being offline keeps it)."""
+    data = remembered_login()
     if data.get("username") != username or not data.get("token"):
         return False
     set_session(username, data["token"])
     status, _ = _request("GET", "/auth/me")
-    if status == 200:
-        return True
-    clear_session()
-    return False
+    if status == 401:
+        forget_login()
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -96,6 +124,8 @@ def restore_session(username: str) -> bool:
 def _request(method: str, path: str, payload: Optional[dict] = None, params: Optional[dict] = None):
     """Returns ``(status_code, parsed_json_or_None)``; status 0 means unreachable."""
     headers = {"Authorization": f"Bearer {_token}"} if _token else {}
+    if web.IS_WEB:
+        return web.http(method, _url(path), payload, params, headers)
     try:
         r = requests.request(method, _url(path), json=payload, params=params, headers=headers, timeout=TIMEOUT)
     except requests.RequestException:

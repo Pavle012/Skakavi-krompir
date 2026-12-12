@@ -69,6 +69,27 @@ claims.
 - Old replays (v2 and earlier) used a different physics model and can't be played back.
 - Multiplayer lobbies always use the standard configuration so everyone sees the same world.
 
+## Cloud save
+
+With an account (online checkbox on the name screen), settings, scores, achievements, replays and custom
+potato/sounds/font are stored on the server and follow you between devices. The device keeps only the login, and
+only if you tick *remember me*. Without an account nothing is kept after you close the game.
+
+Upgrading: the first sign-in to an account with no cloud data uploads what an older version saved on this computer.
+The old files are left where they were. **Update the server before the clients.**
+
+## Web version
+
+The game also runs in the browser (Pygbag), including on phones. `server.py` serves it, together with the API,
+on port **28437** (`SKAKAVI_WEB_PORT`, `0` to turn it off) once it has been built:
+
+```bash
+pip install -r requirements-server.txt
+python tools/build_web.py
+```
+
+Point your reverse proxy or tunnel at that port. The browser downloads the Python runtime from the Pygbag CDN.
+
 ## Discord Rich Presence
 
 The desktop build can show your current menu, game mode, score, replay or multiplayer-lobby status in Discord via

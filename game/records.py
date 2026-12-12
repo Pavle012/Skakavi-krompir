@@ -1,6 +1,7 @@
 """Local score history (SQLite) and the personal bests derived from it."""
 
 import ast
+import collections
 import contextlib
 import datetime
 import os
@@ -91,3 +92,19 @@ def all_scores() -> list[dict]:
         {"score": r[0], "name": r[1], "date": r[2], "mode": r[3], "difficulty": r[4], "daily": r[5]}
         for r in rows
     ]
+
+
+_COLUMNS = "score, name, played_at, mode, difficulty, daily"
+
+
+def export_rows() -> list[list]:
+    with _connect() as conn:
+        return [list(row) for row in conn.execute(f"SELECT {_COLUMNS} FROM scores ORDER BY id")]
+
+
+def import_rows(rows: list) -> None:
+    """Add the rows that aren't here yet (two identical games count as two)."""
+    have = collections.Counter(tuple(row) for row in export_rows())
+    missing = collections.Counter(tuple(row) for row in rows) - have
+    with _connect() as conn:
+        conn.executemany(f"INSERT INTO scores ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)", list(missing.elements()))

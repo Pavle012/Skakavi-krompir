@@ -146,4 +146,9 @@ STRINGS = {
     "lose.err_rejected": "Score rejected by the server",
     "lose.score_mismatch": "Server counted {server} points (you had {local})",
     "menu.server_mismatch": "Online scores are off: the server runs a different game version",
+    "name.guest_note": "Without an account nothing is saved.",
+    "cloud.failed": "Couldn't load your cloud save.",
+    "cloud.failed2": "Progress will not be saved until it loads.",
+    "cloud.retry": "Retry",
+    "cloud.offline": "Play without saving",
 }

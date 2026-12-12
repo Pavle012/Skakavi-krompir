@@ -1,5 +1,6 @@
 """Every menu must be fully usable with the keyboard. Key events are queued before each blocking call."""
 
+import asyncio
 import os
 import unittest
 
@@ -38,7 +39,7 @@ class UiTestCase(unittest.TestCase):
 class OverlayKeyboardTests(UiTestCase):
     def overlay(self, on_esc=None):
         buttons = [menus.button(label, pygame_ui.BTN_BLUE, lambda v=label: v) for label in ("a", "b", "c")]
-        return menus.run_overlay("T", [], buttons, on_esc=on_esc)
+        return asyncio.run(menus.run_overlay("T", [], buttons, on_esc=on_esc))
 
     def test_enter_activates_the_highlighted_button_which_starts_on_the_first(self):
         press(pygame.K_RETURN)
@@ -72,8 +73,8 @@ class ListKeyboardTests(UiTestCase):
     BUTTONS = [{"label": "Watch", "value": "watch"}, {"label": "Race", "value": "race"}]
 
     def run_list(self, rows=None, buttons=None, footer=None):
-        return pygame_ui.draw_scrollable_list("T", self.ROWS if rows is None else rows, self.COLS,
-                                              action_buttons_per_row=buttons, footer_buttons=footer)
+        return asyncio.run(pygame_ui.draw_scrollable_list("T", self.ROWS if rows is None else rows, self.COLS,
+                                              action_buttons_per_row=buttons, footer_buttons=footer))
 
     def test_pick_row_and_button_with_arrows(self):
         press(pygame.K_DOWN, pygame.K_RIGHT, pygame.K_RETURN)
@@ -131,7 +132,7 @@ class SettingsKeyboardTests(UiTestCase):
         self.values = {"flag": "False", "mode": "x", "num": "2", "vol": "0.5", "jump": "space"}
 
     def run_screen(self):
-        return pygame_ui.draw_settings_screen(self.defs, self.values)
+        return asyncio.run(pygame_ui.draw_settings_screen(self.defs, self.values))
 
     def test_left_right_change_values_and_arrows_skip_section_headings(self):
         press(pygame.K_RIGHT)                                # focus starts on the first real row (the switch)
@@ -173,19 +174,19 @@ class SettingsKeyboardTests(UiTestCase):
 class NameScreenKeyboardTests(UiTestCase):
     def test_type_a_name_and_press_enter(self):
         press("B", "o", "b", pygame.K_RETURN)
-        self.assertEqual(namecheck.getname(), "Bob")
+        self.assertEqual(asyncio.run(namecheck.getname()), "Bob")
         self.assertEqual(settings.get("name"), "Bob")
 
     def test_tab_reaches_remember_me_and_space_toggles_it(self):
         press("A", pygame.K_TAB, pygame.K_TAB, pygame.K_SPACE)  # name -> online -> remember, then toggle
         press(pygame.K_DOWN, pygame.K_RETURN)                    # -> Save, confirm
-        self.assertEqual(namecheck.getname(), "A")
+        self.assertEqual(asyncio.run(namecheck.getname()), "A")
         self.assertTrue(settings.get("remember_name"))
 
     def test_exit_button_is_reachable_by_keyboard(self):
         press(pygame.K_UP, pygame.K_RETURN)  # Up from the first field wraps to Exit
         with self.assertRaises(SystemExit):
-            namecheck.getname()
+            asyncio.run(namecheck.getname())
 
 
 if __name__ == "__main__":

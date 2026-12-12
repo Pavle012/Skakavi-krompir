@@ -13,7 +13,7 @@ from typing import Optional
 
 from game import pygame_ui, sim
 from game.i18n import t
-from shared import dependencies
+from shared import dependencies, web
 
 VERSION = 2
 
@@ -100,6 +100,9 @@ def save_best_for_day(data: dict, day: str) -> None:
 
 def _copy_to_clipboard(text: str) -> bool:
     """Copy text to the clipboard using whatever is available; False if nothing worked."""
+    if web.IS_WEB:
+        web.copy_text(text)
+        return True
     try:
         import pyperclip
         pyperclip.copy(text)
@@ -116,7 +119,7 @@ def _copy_to_clipboard(text: str) -> bool:
     return False
 
 
-def start() -> Optional[tuple[str, dict]]:
+async def start() -> Optional[tuple[str, dict]]:
     """Replay picker. Returns ``("watch" | "race", replay_data)`` or ``None``."""
     replays_list, skipped = list_replays()
     rows = [(str(r["score"]), r["name"], r["timestamp"]) for r in replays_list]
@@ -131,7 +134,7 @@ def start() -> Optional[tuple[str, dict]]:
         extra.append(t("replays.skipped", count=skipped))
 
     while True:
-        result = pygame_ui.draw_scrollable_list(
+        result = await pygame_ui.draw_scrollable_list(
             title=t("replays.title"), rows=rows, columns=columns,
             action_buttons_per_row=action_buttons if replays_list else [], extra_info=extra,
         )

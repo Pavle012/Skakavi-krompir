@@ -14,6 +14,9 @@ Environment=SKAKAVI_DB=/home/pavle/mcservers/records-server/scores.db
 # Best-effort updates (a leading "-" means a failure here never blocks the start).
 ExecStartPre=-/usr/bin/git pull --ff-only
 ExecStartPre=-/home/pavle/Skakavi-krompir/.venv/bin/pip install -q -r requirements-server.txt
+ExecStartPre=-/home/pavle/Skakavi-krompir/.venv/bin/python tools/build_web.py
+# The browser version is served on port 28437 (SKAKAVI_WEB_PORT); the API for desktop players stays on 8000.
+TimeoutStartSec=300
 ExecStart=/home/pavle/Skakavi-krompir/.venv/bin/python -m uvicorn server:app --host 0.0.0.0 --port 8000
 Restart=always
 RestartSec=3

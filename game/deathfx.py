@@ -3,15 +3,17 @@
 import math
 import random
 
-import pymunk
-
 from game import sim
+from shared import web
+
+if not web.IS_WEB:
+    import pymunk
 
 _rng = random.Random()
 PHYSICS_STEP = 1 / 480
 
 
-class DeathTumble:
+class PymunkTumble:
     def __init__(self, run: sim.Run, sprite_size: tuple[int, int], center: tuple[float, float], angle_deg: float):
         self.space = pymunk.Space()
         self.space.gravity = (0, 1000)
@@ -55,3 +57,31 @@ class DeathTumble:
     @property
     def finished(self) -> bool:
         return self.body.position.y > sim.HEIGHT + 100
+
+
+class SimpleTumble:
+    """Browser version without a physics engine: the potato is knocked up, spins and falls off screen."""
+
+    def __init__(self, run: sim.Run, sprite_size: tuple[int, int], center: tuple[float, float], angle_deg: float):
+        self.x, self.y = center
+        self.vx, self.vy = _rng.uniform(100, 160), -350.0
+        self.angle = angle_deg
+        self.spin = _rng.choice((-1, 1)) * _rng.uniform(360, 560)
+
+    def update(self, dt: float) -> None:
+        dt = min(dt, 0.1)
+        self.vy += 1400 * dt
+        self.x += self.vx * dt
+        self.y += self.vy * dt
+        self.angle += self.spin * dt
+
+    @property
+    def center(self) -> tuple[float, float]:
+        return self.x, self.y
+
+    @property
+    def finished(self) -> bool:
+        return self.y > sim.HEIGHT + 100
+
+
+DeathTumble = SimpleTumble if web.IS_WEB else PymunkTumble
