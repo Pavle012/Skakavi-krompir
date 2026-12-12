@@ -252,11 +252,11 @@ class ServerTests(unittest.TestCase):
             guest.send_json({"type": "update", "x": 100, "y": 200, "rot": 0, "alive": True, "score": 0, "dist": 1e12})
             guest.send_json({"type": "skin", "data": "not a png"})
             guest.send_json({"type": "skin", "data": png(w=9999)})
-            guest.send_json({"type": "skin", "data": png()})
+            guest.send_json({"type": "skin", "data": png(size=12000)})
             time.sleep(0.3)
             self.assertEqual(session.players[guest_id]["dist"], 1234.5)
-            self.assertEqual(session.skins, {guest_id: png()})
-            self.assertEqual(drain(host, "skin"), {"type": "skin", "id": guest_id, "data": png()})
+            self.assertEqual(session.skins, {guest_id: png(size=12000)})
+            self.assertEqual(drain(host, "skin"), {"type": "skin", "id": guest_id, "data": png(size=12000)})
 
             # not everyone ready -> no start; once the whole round is ready the next one starts
             host.send_json({"type": "admin_start"})
@@ -270,6 +270,17 @@ class ServerTests(unittest.TestCase):
             host.send_json({"type": "ready", "ready": True})
             drain(guest, "start_game")
             self.assertEqual(session.players[guest_id]["dist"], -self.server.sim.START_SCROLL)
+
+            # a late "I'm dead" from the previous round must not kill the player in the new one
+            guest.send_json({"type": "update", "x": 100, "y": 200, "rot": 0, "alive": False, "score": 0,
+                             "dist": 50, "round": session.round_id - 1})
+            time.sleep(0.2)
+            self.assertTrue(session.players[guest_id]["alive"])
+            self.assertEqual(session.players[guest_id]["dist"], -self.server.sim.START_SCROLL)
+            guest.send_json({"type": "update", "x": 100, "y": 200, "rot": 0, "alive": False, "score": 0,
+                             "dist": 50, "round": session.round_id})
+            time.sleep(0.2)
+            self.assertFalse(session.players[guest_id]["alive"])
 
             # only the host can kick
             guest.send_json({"type": "admin_kick", "target_id": host_id})

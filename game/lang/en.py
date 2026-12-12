@@ -117,6 +117,7 @@ STRINGS = {
     "mp.col_player": "Player",
     "mp.col_state": "State",
     "mp.col_score": "Score",
+    "mp.old_server": "The server is outdated: no skins or sync. Update it.",
     "lobby.start": "Start Game", "lobby.disconnect": "Disconnect",
     "friends.title": "Friends", "friends.subtitle": "Manage friends and find their games.",
     "friends.view": "View Friends", "friends.inbox": "Inbox", "friends.hosts": "Friends' Games",

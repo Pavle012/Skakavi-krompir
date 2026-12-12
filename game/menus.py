@@ -467,7 +467,10 @@ def show_lobby_screen(app, client: multiplayer.GameClient, is_admin: bool):
     def info():
         names = [f"{client.name} {t('lobby.you')}"] + [p["name"] for p in client.remote_players.values()]
         app.discord.update(t("presence.lobby"), t("presence.players", count=len(names)), join_secret=client.session_id)
-        return [t("lobby.players", count=len(names))] + names[:5]
+        lines = [t("lobby.players", count=len(names))] + names[:5]
+        if client.client_id and client.server_protocol < 2:
+            lines.append(t("mp.old_server"))
+        return lines
 
     buttons = []
     if is_admin:

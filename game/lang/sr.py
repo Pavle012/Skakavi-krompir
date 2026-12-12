@@ -106,6 +106,7 @@ STRINGS = {
     "mp.col_player": "Igrač",
     "mp.col_state": "Stanje",
     "mp.col_score": "Poeni",
+    "mp.old_server": "Server je zastareo: nema skinova ni sinhronizacije. Ažuriraj ga.",
     "lobby.start": "Pokreni igru", "lobby.disconnect": "Prekini vezu",
     "friends.title": "Prijatelji", "friends.subtitle": "Upravljaj prijateljima i nađi njihove igre.",
     "friends.view": "Prikaži prijatelje", "friends.inbox": "Sanduče", "friends.hosts": "Igre prijatelja",

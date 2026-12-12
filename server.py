@@ -43,6 +43,9 @@ MAX_PLAYERS_PER_SESSION = 16
 SESSION_IDLE_SECONDS = 300
 MAX_SKIN_BYTES = 30000   # a potato skin is a tiny PNG (the client sends it at sprite size)
 MAX_SKIN_DIM = 256
+MP_PROTOCOL = 2  # 2: world distance + skins + round counter (shown in /health and the welcome packet)
+MAX_TEXT = 1024    # biggest websocket message, except for a skin
+MAX_SKIN_TEXT = MAX_SKIN_BYTES * 4 // 3 + 200
 MAX_WORLD_DIST = 5_000_000  # px a run can travel (30 min at the top speed is ~3M)
 SCRYPT_PARAMS = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}
 
@@ -574,6 +577,7 @@ class MultiplayerSession:
         self.connections: dict = {}
         self.players: dict[str, dict] = {}
         self.packet_times: dict = {}
+        self.round_id = 0  # bumped on every start; updates from an earlier round are ignored (see _apply_update)
         self.skins: dict[str, str] = {}        # player id -> base64 PNG (relayed on change, not in every state update)
         self.skin_times: dict[str, float] = {}
         self.running = True
@@ -716,6 +720,8 @@ class MultiplayerSession:
         rot = _finite(packet.get("rot"), -720, 720)
         if x is None or y is None or rot is None:
             return
+        if packet.get("round", self.round_id) != self.round_id:
+            return  # a late packet from the previous round (e.g. a dead player's "alive: false") must not count
         player.update(x=x, y=y, rot=rot)
         dist = _finite(packet.get("dist"), -sim.START_SCROLL * 2, MAX_WORLD_DIST)
         if dist is not None:
@@ -731,10 +737,11 @@ class MultiplayerSession:
 
     async def start_game(self) -> None:
         self.current_seed = int(time.time() * 1000)
+        self.round_id += 1
         for player in self.players.values():
             player.update(ready=False, alive=True, score=0, dist=-sim.START_SCROLL, in_round=True)
         self.dirty = True
-        await self.broadcast({"type": "start_game", "seed": self.current_seed})
+        await self.broadcast({"type": "start_game", "seed": self.current_seed, "round": self.round_id})
 
 
 multiplayer_sessions: dict[str, MultiplayerSession] = {}
@@ -808,11 +815,13 @@ async def multiplayer_websocket(websocket: WebSocket, session_id: str):
     if player_id is None:
         await websocket.close(code=1013)
         return
-    await session.send(websocket, {"type": "welcome", "id": player_id, "seed": session.current_seed})
+    await session.send(websocket, {"type": "welcome", "id": player_id, "seed": session.current_seed,
+                                    "round": session.round_id, "protocol": MP_PROTOCOL})
     try:
         while True:
             text = await websocket.receive_text()
-            if len(text) > 1024:
+            if len(text) > MAX_TEXT and not (
+                    len(text) <= MAX_SKIN_TEXT and text[:24].replace(" ", "").startswith('{"type":"skin"')):
                 continue
             try:
                 packet = json.loads(text)
@@ -829,4 +838,5 @@ async def multiplayer_websocket(websocket: WebSocket, session_id: str):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "sessions": len(multiplayer_sessions), "sim_version": SIM_VERSION}
+    return {"status": "ok", "sessions": len(multiplayer_sessions), "sim_version": SIM_VERSION,
+            "mp_protocol": MP_PROTOCOL}

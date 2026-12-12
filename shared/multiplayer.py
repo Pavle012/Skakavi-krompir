@@ -69,6 +69,8 @@ class GameClient:
         self.client_id: Optional[str] = None
         self.current_seed: Optional[int] = None
         self.remote_players: dict[str, dict] = {}
+        self.round_id = 0                          # echoed in updates so the server can drop late ones from a past round
+        self.server_protocol = 1                   # < 2 = the server doesn't relay distance/skins (needs updating)
         self.self_state: dict = {}
         self.skin_png: Optional[bytes] = None      # our own potato, sent after joining (set before connect())
         self.skins: dict[str, bytes] = {}          # other players' potatoes (PNG bytes), by player id
@@ -116,6 +118,8 @@ class GameClient:
         if p_type == "welcome":
             self.client_id = packet["id"]
             self.current_seed = packet["seed"]
+            self.round_id = packet.get("round", 0)
+            self.server_protocol = packet.get("protocol", 1)
         elif p_type == "state_update":
             active_ids = []
             for p in packet.get("players", []):
@@ -151,6 +155,7 @@ class GameClient:
                 self.skins[packet["id"]] = raw
         elif p_type == "start_game":
             self.current_seed = packet["seed"]
+            self.round_id = packet.get("round", self.round_id)
             self.should_start_game = True
         elif p_type == "kicked":
             self.was_kicked = True
@@ -186,7 +191,7 @@ class GameClient:
             return
         self._last_send = now
         packet = {"type": "update", "x": round(x, 1), "y": round(y, 1), "rot": round(rot, 1),
-                  "alive": alive, "score": score}
+                  "alive": alive, "score": score, "round": self.round_id}
         if dist is not None:
             packet["dist"] = round(dist, 1)
         self.send(packet)
