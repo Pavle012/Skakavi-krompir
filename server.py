@@ -223,7 +223,7 @@ def start_web_server():
         print(f"[web] port {WEB_PORT} is unavailable: {exc}")
         return None
     server = SecondServer(uvicorn.Config(web_site(), lifespan="off"))
-    print(f"[web] game served on port {WEB_PORT}")
+    print(f"[web] game served on port {WEB_PORT}", flush=True)
     return server, asyncio.create_task(server.serve(sockets=[sock]))
 
 

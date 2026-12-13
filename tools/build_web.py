@@ -52,15 +52,20 @@ def stage() -> None:
 
 
 def versioned_archive(out: str, page: str) -> str:
-    """Name the game archive after its contents, so no browser or CDN can serve an old one.
-    (Cloudflare caches ``.apk`` files by default, while the page itself is always fresh.)"""
+    """Also publish the game archive under a name made from its contents, so no browser or CDN can serve an
+    old one. (Cloudflare caches ``.apk`` files by default, while the page itself is always fresh.)
+
+    Pygbag's template differs between releases, so only the file name is relied on. ``app.apk`` stays, so the
+    page keeps working even if it can't be rewritten.
+    """
+    if "app.apk" not in page:
+        print("Warning: the page doesn't name app.apk, so the game archive keeps that name")
+        return page
     with open(os.path.join(out, "app.apk"), "rb") as fh:
         name = f"app-{hashlib.sha256(fh.read()).hexdigest()[:12]}.apk"
-    os.replace(os.path.join(out, "app.apk"), os.path.join(out, name))
-    if 'apk = "app.apk"' not in page:
-        raise SystemExit("Pygbag's page template changed: can't version the game archive")
+    shutil.copyfile(os.path.join(out, "app.apk"), os.path.join(out, name))
     print("Game archive:", name)
-    return page.replace('apk = "app.apk"', f'apk = "{name}"', 1)
+    return page.replace("app.apk", name)
 
 
 def main() -> None:
