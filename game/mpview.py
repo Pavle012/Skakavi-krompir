@@ -7,6 +7,8 @@ rectangles these functions return.
 from __future__ import annotations
 
 import io
+import os
+import tempfile
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -32,10 +34,16 @@ PANEL_PAD = 8
 # ---------------------------------------------------------------------------
 def encode_skin(surface: pygame.Surface) -> Optional[bytes]:
     """Our potato as a small PNG for the other players, or ``None`` if it can't be made small enough."""
-    if web.IS_WEB:
-        out = io.BytesIO()
-        pygame.image.save(surface, out, "skin.png")
-        raw = out.getvalue()
+    if web.IS_WEB:  # no Pillow there
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, "skin.png")
+                pygame.image.save(surface, path)
+                with open(path, "rb") as fh:
+                    raw = fh.read()
+        except Exception as exc:
+            print(f"[Multiplayer] Could not encode the potato skin: {exc}")
+            return None
         return raw if len(raw) <= MAX_SKIN_BYTES else None
     try:
         from PIL import Image
@@ -54,6 +62,15 @@ def encode_skin(surface: pygame.Surface) -> Optional[bytes]:
     return None
 
 
+def decode_skin(raw: bytes) -> pygame.Surface:
+    """Load another player's PNG through a file: the browser's pygame can't read images from memory."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "skin.png")
+        with open(path, "wb") as fh:
+            fh.write(raw)
+        return pygame.image.load(path).convert_alpha()
+
+
 class RemoteSkins:
     """Sprite caches for the other players' potatoes (decoded lazily, falling back to the default potato)."""
 
@@ -68,10 +85,11 @@ class RemoteSkins:
         if cached is not None and cached[0] is raw:
             return cached[1]
         try:
-            image = pygame.image.load(io.BytesIO(raw)).convert_alpha()
+            image = decode_skin(raw)
             image = pygame.transform.smoothscale(image, (sim.SPRITE_W, sim.SPRITE_H))
             cache = render.SpriteCache(image)
-        except (pygame.error, ValueError, OSError):
+        except Exception as exc:  # whatever another player sent, it must never end our game
+            print(f"[Multiplayer] Could not load a potato skin: {exc}")
             cache = self.default
         self._cache[player_id] = (raw, cache)
         return cache
