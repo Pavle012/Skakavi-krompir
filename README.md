@@ -90,6 +90,10 @@ python tools/build_web.py
 
 Point your reverse proxy or tunnel at that port. The browser downloads the Python runtime from the Pygbag CDN.
 
+*Settings > Show FPS* shows the frame rate, and *Settings > Effects > Low* is there for very slow computers.
+The web version also has a *Get desktop app* button that lists the latest release (the server asks GitHub and
+caches the answer).
+
 ## Discord Rich Presence
 
 The desktop build can show your current menu, game mode, score, replay or multiplayer-lobby status in Discord via

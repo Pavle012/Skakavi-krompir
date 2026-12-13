@@ -16,7 +16,6 @@ from typing import Optional
 import pygame
 
 from game import fonts, settings, sim
-from shared import web
 
 _rng = random.Random()
 
@@ -28,9 +27,63 @@ WORLD_RECORD = "wr"
 # Easing
 # --------------------------------------------------------------------------
 def lite() -> bool:
-    """Cheap drawing: no large translucent layers or per-frame scaling (the default in the browser)."""
-    mode = settings.get("effects")
-    return mode == "low" or (mode == "auto" and web.IS_WEB)
+    """The player chose the cheaper look (Settings > Effects > Low)."""
+    return settings.get("effects") == "low"
+
+
+def _merge(rects: list[pygame.Rect]) -> list[pygame.Rect]:
+    """Join overlapping rectangles, so that no pixel is blended twice."""
+    out: list[pygame.Rect] = []
+    for rect in rects:
+        rect = rect.copy()
+        hit = rect.collidelist(out)
+        while hit >= 0:
+            rect.union_ip(out.pop(hit))
+            hit = rect.collidelist(out)
+        out.append(rect)
+    return out
+
+
+class Layer:
+    """A screen-sized transparent overlay that is only cleared and blitted where something gets drawn.
+
+    Blending is by far the slowest part of the effects (above all in the browser), so never do it for the
+    whole screen when a few small areas will do.
+    """
+
+    def __init__(self) -> None:
+        self.surface: Optional[pygame.Surface] = None
+        self.areas: list[pygame.Rect] = []
+
+    def begin(self, screen: pygame.Surface, rects: list[pygame.Rect]) -> pygame.Surface:
+        """Clear the areas about to be drawn. Everything drawn must lie inside ``rects``."""
+        if self.surface is None or self.surface.get_size() != screen.get_size():
+            self.surface = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+        bounds = self.surface.get_rect()
+        self.areas = [r for r in _merge([r.clip(bounds) for r in rects]) if r.w and r.h]
+        for area in self.areas:
+            self.surface.fill((0, 0, 0, 0), area)
+        return self.surface
+
+    def end(self, screen: pygame.Surface, offset: tuple[int, int] = (0, 0)) -> None:
+        assert self.surface is not None
+        for area in self.areas:
+            screen.blit(self.surface, area.move(offset), area)
+
+
+def square(x: float, y: float, half: float) -> pygame.Rect:
+    side = int(half * 2) + 4
+    return pygame.Rect(int(x - half) - 2, int(y - half) - 2, side, side)
+
+
+def wash(screen: pygame.Surface, color, alpha: int) -> None:
+    """Tint the whole screen: the same result as blitting a translucent sheet, at a fraction of the cost."""
+    if alpha <= 0:
+        return
+    keep = 255 - min(255, alpha)
+    screen.fill((keep, keep, keep), special_flags=pygame.BLEND_RGB_MULT)
+    if any(color[:3]):
+        screen.fill(tuple(c * min(255, alpha) // 255 for c in color[:3]), special_flags=pygame.BLEND_RGB_ADD)
 
 
 def clamp01(t: float) -> float:
@@ -229,6 +282,7 @@ class RecordCelebration:
     def __init__(self, kind: str, center: tuple[float, float], potato: pygame.Surface,
                  label: str, sublabel: str = "",
                  on_burst: Optional[Callable[[], None]] = None):
+        self.layer = Layer()
         self.kind = kind
         self.t = 0.0
         self.origin = center
@@ -325,12 +379,20 @@ class RecordCelebration:
         if lite():
             self.draw_lite(screen)
             return
-        w, h = screen.get_size()
-        overlay = pygame.Surface((w, h), pygame.SRCALPHA)
+        # Screen shake on impact.
+        shake = int(10 * (1 - self.t / 0.4)) if self.t < 0.4 else 0
+        sx = _rng.randint(-shake, shake) if shake else 0
+        sy = _rng.randint(-shake, shake) if shake else 0
 
-        # Soft vignette that darkens the world a little so the effects pop.
-        dim = int(130 * ease_out_cubic(self.t / 0.5))
-        overlay.fill((10, 10, 30, dim))
+        # Darken the world a little so the effects pop.
+        wash(screen, (10, 10, 30), int(130 * ease_out_cubic(self.t / 0.5)))
+
+        areas = [square(rx, ry + self.oy, 30 + (self.t - start) * 520)
+                 for start, rx, ry in self.rings if 0 <= self.t - start < 0.9]
+        for s in self.sparks:
+            half = s.size * 2 + (abs(s.vx) + abs(s.vy)) * 0.04
+            areas.append(square(s.x, s.y + self.oy, half))
+        overlay = self.layer.begin(screen, areas)
 
         # Rings / shockwaves.
         for start, rx, ry in self.rings:
@@ -356,18 +418,9 @@ class RecordCelebration:
                        (s.x + dx * 0.6, ys + dy * 0.4 + size * 0.5), (s.x - dx * 0.6, ys - dy * 0.4 + size * 0.5)]
                 pygame.draw.polygon(overlay, (*s.color, a), pts)
 
-        # Initial white flash.
-        if self.t < 0.25:
-            flash = int(230 * (1 - self.t / 0.25))
-            overlay.fill((255, 255, 255, flash), special_flags=pygame.BLEND_RGBA_MAX)
-
-        # Screen shake on impact.
-        shake = 0
-        if self.t < 0.4:
-            shake = int(10 * (1 - self.t / 0.4))
-        sx = _rng.randint(-shake, shake) if shake else 0
-        sy = _rng.randint(-shake, shake) if shake else 0
-        screen.blit(overlay, (sx, sy))
+        self.layer.end(screen, (sx, sy))
+        if self.t < 0.25:  # initial white flash
+            wash(screen, (255, 255, 255), int(230 * (1 - self.t / 0.25)))
 
         # The potato itself.
         px, py, angle, alpha = self.potato_pose()

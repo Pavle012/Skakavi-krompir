@@ -26,7 +26,8 @@ SCHEMA: dict[str, tuple] = {
     "difficulty": (str, "Normal", None, None, tuple(sim.DIFFICULTIES)),
     "game_mode": (str, "Classic", None, None, sim.GAME_MODES),
     "max_fps": (int, 60, 10, 240, None),
-    "effects": (str, "auto", None, None, ("auto", "full", "low")),  # auto: low in the browser
+    "effects": (str, "full", None, None, ("full", "low")),
+    "show_fps": (bool, False, None, None, None),
     "fullscreen": (bool, False, None, None, None),
     "ui_scale": (float, 1.0, 0.0, 4.0, SCALE_CHOICES),
     "auto_pause": (bool, True, None, None, None),

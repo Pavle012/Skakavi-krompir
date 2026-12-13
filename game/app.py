@@ -179,6 +179,7 @@ class App:
     def apply_settings(self) -> None:
         """Re-apply settings that take effect immediately after the settings screen closes."""
         s = settings.load()
+        display.show_fps = s["show_fps"]
         self.controls.refresh()
         self._apply_volume()
         self._load_potato()
@@ -340,6 +341,8 @@ class App:
         ]
         if not web.IS_WEB:
             buttons.append(menus.button(t("menu.quit"), pygame_ui.BTN_RED, lambda: "exit"))
+        if web.IS_WEB:
+            buttons.append(menus.button(t("menu.get_app"), pygame_ui.BTN_GREEN, menus.get_desktop_app))
         left, right = menus.main_menu_footer(self)
         return await menus.run_overlay(
             GAME_NAME, [], buttons, background=background, dim=30, wave_title=True,

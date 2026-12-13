@@ -577,3 +577,9 @@ def main_menu_footer(app) -> tuple[str, str]:
     right = app.name + (" ✓" if friends_client.is_signed_in() else "")
     return left, right
 
+
+
+async def get_desktop_app() -> None:
+    """Browser only: list the downloads of the latest release."""
+    keys = ("title", "loading", "failed", "all", "recommended", "close")
+    await web.show_release({key: t(f"app.{key}") for key in keys})

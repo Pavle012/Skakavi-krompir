@@ -40,21 +40,10 @@ def draw_rounded_rect(surface, color, rect, radius=12, border=0, border_color=No
         pygame.draw.rect(surface, border_color, rect, width=border, border_radius=radius)
 
 
-_dim_cache: dict[tuple[int, int, int], pygame.Surface] = {}
 
 
 def dim_overlay(surface: pygame.Surface, alpha: int = 160) -> None:
-    if fx.lite():
-        keep = 255 - alpha
-        surface.fill((keep, keep, keep), special_flags=pygame.BLEND_RGB_MULT)
-        return
-    key = (*surface.get_size(), alpha)
-    overlay = _dim_cache.get(key)
-    if overlay is None:
-        overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, alpha))
-        _dim_cache[key] = overlay
-    surface.blit(overlay, (0, 0))
+    fx.wash(surface, (0, 0, 0), alpha)
 
 
 def center_box(surface: pygame.Surface, w: int, h: int) -> pygame.Rect:

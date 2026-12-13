@@ -24,6 +24,7 @@ import sqlite3
 import struct
 import threading
 import time
+import urllib.request
 import uuid
 from collections import defaultdict, deque
 from datetime import date
@@ -967,6 +968,33 @@ async def multiplayer_websocket(websocket: WebSocket, session_id: str):
         pass
     finally:
         session.remove_player(websocket)
+
+
+RELEASE_URL = "https://api.github.com/repos/Pavle012/Skakavi-krompir/releases/latest"
+RELEASE_TTL = 900  # GitHub allows 60 anonymous requests an hour; players must not each use one up
+_release_cache: dict = {"at": 0.0, "data": None}
+
+
+def fetch_release() -> dict:
+    request = urllib.request.Request(RELEASE_URL, headers={"User-Agent": "skakavi-server"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        raw = json.load(response)
+    return {"tag": raw["tag_name"], "assets": [
+        {"name": a["name"], "size": a["size"], "url": a["browser_download_url"]} for a in raw["assets"]]}
+
+
+@app.get("/release")
+def latest_release():
+    """The latest desktop release, for the web version's download button."""
+    if time.monotonic() - _release_cache["at"] > RELEASE_TTL or not _release_cache["at"]:
+        try:
+            _release_cache["data"] = fetch_release()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"Could not fetch the latest release: {exc}", flush=True)
+        _release_cache["at"] = time.monotonic()  # failures wait too, so GitHub isn't hammered
+    if not _release_cache["data"]:
+        raise HTTPException(status_code=502, detail="Release information unavailable")
+    return _release_cache["data"]
 
 
 @app.get("/health")

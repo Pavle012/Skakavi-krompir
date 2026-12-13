@@ -11,6 +11,7 @@ from typing import Any, Optional
 import pygame
 
 from game import fonts, fx, sim
+from shared import web
 
 _rng = random.Random()
 
@@ -94,6 +95,21 @@ def icon(kind: str, color: Color, size: int = ICON_SIZE, big: bool = False) -> p
     return out
 
 
+_halos: dict[tuple, pygame.Surface] = {}
+
+
+def _halo(color: Color, pulse: float) -> pygame.Surface:
+    """Soft glow made of concentric translucent discs."""
+    halo = _halos.get((color, pulse))
+    if halo is None:
+        side = 96
+        halo = _halos[(color, pulse)] = pygame.Surface((side, side), pygame.SRCALPHA)
+        for i in range(6):
+            radius = int(side / 2 * (1 - i / 6.5) * (0.78 + 0.22 * pulse))
+            pygame.draw.circle(halo, (*color, 14 + i * 3), (side // 2, side // 2), radius)
+    return halo
+
+
 # ---------------------------------------------------------------------------
 # Animated pickup on the playfield
 # ---------------------------------------------------------------------------
@@ -115,11 +131,7 @@ def draw_pickup(screen: pygame.Surface, x: float, y: float, type_data: dict[str,
         screen.blit(glyph, glyph.get_rect(center=(cx, cy)))
         return
 
-    side = 96
-    halo = pygame.Surface((side, side), pygame.SRCALPHA)
-    for i in range(6):  # soft glow made of concentric translucent discs
-        radius = int(side / 2 * (1 - i / 6.5) * (0.78 + 0.22 * pulse))
-        pygame.draw.circle(halo, (*color, 14 + i * 3), (side // 2, side // 2), radius)
+    halo = _halo(color, round(pulse * 15) / 15)
     screen.blit(halo, halo.get_rect(center=(cx, cy)))
 
     # rotating dashed ring + orbiting sparkles
@@ -173,6 +185,17 @@ _sprites: dict[str, pygame.Surface] = {}
 _vignettes: dict[tuple[Color, int, int], pygame.Surface] = {}
 
 
+VIGNETTE_STEPS, VIGNETTE_STEP = 26, 6
+
+
+def _edges(size: tuple[int, int]) -> list[pygame.Rect]:
+    """The four strips covering everything the vignette draws."""
+    w, h = size
+    band = VIGNETTE_STEPS * VIGNETTE_STEP
+    return [pygame.Rect(0, 0, w, band), pygame.Rect(0, h - band, w, band),
+            pygame.Rect(0, band, band, h - 2 * band), pygame.Rect(w - band, band, band, h - 2 * band)]
+
+
 def _vignette(color: Color, size: tuple[int, int]) -> pygame.Surface:
     """Edge-darkening overlay in ``color`` (built once per colour and size)."""
     key = (color, size[0], size[1])
@@ -180,11 +203,10 @@ def _vignette(color: Color, size: tuple[int, int]) -> pygame.Surface:
     if v is None:
         w, h = size
         v = pygame.Surface(size, pygame.SRCALPHA)
-        steps = 26
-        for i in range(steps):
-            alpha = int(125 * (1 - i / steps) ** 2.2)
-            inset = i * 6
-            pygame.draw.rect(v, (*color, alpha), (inset, inset, w - 2 * inset, h - 2 * inset), width=6)
+        for i in range(VIGNETTE_STEPS):
+            alpha = int(125 * (1 - i / VIGNETTE_STEPS) ** 2.2)
+            inset = i * VIGNETTE_STEP
+            pygame.draw.rect(v, (*color, alpha), (inset, inset, w - 2 * inset, h - 2 * inset), width=VIGNETTE_STEP)
         _vignettes[key] = v
     return v
 
@@ -207,7 +229,7 @@ class PowerupFX:
         self.flash: Optional[tuple[Color, float]] = None  # color, remaining
         self._ripple_timer = 0.0
         self.view_w = sim.WIDTH  # width of the drawing surface (updated by the draw calls)
-        self._overlay: Optional[pygame.Surface] = None
+        self.layer = fx.Layer()
 
     # ----- events -----
     def reset(self) -> None:
@@ -310,14 +332,6 @@ class PowerupFX:
         self.bubbles = [b for b in self.bubbles if b[1] > -30]
 
     # ----- drawing -----
-    def _scratch(self, screen: pygame.Surface) -> pygame.Surface:
-        """A cleared transparent overlay the size of ``screen`` (reused between calls)."""
-        self.view_w = screen.get_width()
-        if self._overlay is None or self._overlay.get_size() != screen.get_size():
-            self._overlay = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
-        self._overlay.fill((0, 0, 0, 0))
-        return self._overlay
-
     def draw_back(self, screen: pygame.Surface, run: sim.Run, oy: int = 0) -> None:
         """Speed lines and slow-motion bubbles (behind the potato). ``oy``: playfield offset in ``screen``."""
         self.view_w = screen.get_width()
@@ -329,7 +343,9 @@ class PowerupFX:
             for x, y, r, _d, _age in self.bubbles[::2]:
                 pygame.draw.circle(screen, (205, 230, 255), (int(x), int(y + oy)), int(r), 2)
             return
-        ov = self._scratch(screen)
+        areas = [pygame.Rect(int(x) - 3, int(y + oy) - 3, int(length) + 7, 10) for x, y, length, _s, _a in self.lines]
+        areas += [fx.square(x, y + oy, r) for x, y, r, _d, _age in self.bubbles]
+        ov = self.layer.begin(screen, areas)
         for x, y, length, _speed, alpha in self.lines:
             y += oy
             a = int(alpha * max(self.levels["boost"], 0.25))
@@ -341,7 +357,7 @@ class PowerupFX:
             pygame.draw.circle(ov, (200, 225, 255, a // 4), (int(x), int(y)), int(r))
             pygame.draw.circle(ov, (200, 225, 255, a), (int(x), int(y)), int(r), width=2)
             pygame.draw.circle(ov, (230, 240, 255, a), (int(x - r * 0.35), int(y - r * 0.35)), max(1, int(r * 0.18)))
-        screen.blit(ov, (0, 0))
+        self.layer.end(screen)
 
     def draw_trail(self, screen: pygame.Surface, sprites, run: sim.Run, oy: int = 0) -> None:
         """Afterimages behind the potato while boosted."""
@@ -363,31 +379,35 @@ class PowerupFX:
         if fx.lite():
             self._draw_front_lite(screen, run, center, oy)
             return
-        ov = self._scratch(screen)
-        drew = False
+        areas = []
+        if self.levels["shield"] > 0.02 and not run.dead:
+            areas.append(fx.square(*center, SHIELD_RADIUS * 1.75))  # glow plus the overshoot of the pop-in
+        if self.levels["slow"] > 0.02 and not run.dead:
+            areas.append(fx.square(*center, 46))
+        for r in self.rings:
+            areas.append(fx.square(r.x, r.y + oy, max(r.r0, r.r1) if r.age / r.life > 0.5 else
+                                   fx.lerp(r.r0, r.r1, fx.ease_out_cubic(r.age / r.life))))
+        for s in self.sparks:
+            areas.append(fx.square(s.x, s.y + oy, s.size + (abs(s.vx) + abs(s.vy)) * 0.03))
+        ov = self.layer.begin(screen, areas)
         if self.levels["shield"] > 0.02 and not run.dead:
             eff = run.effects.get("invincibility")
             remaining = (eff["end"] - run.sim_time) if eff else 0.0
             self._draw_shield(ov, center, remaining)
-            drew = True
         if self.levels["slow"] > 0.02 and not run.dead:
             self._draw_clock_ring(ov, center)
-            drew = True
         for r in self.rings:
             k = r.age / r.life
             radius = fx.lerp(r.r0, r.r1, fx.ease_out_cubic(k))
             width = max(1, int(r.width * (1 - k)))
             pygame.draw.circle(ov, (*r.color, int(230 * (1 - k))), (int(r.x), int(r.y + oy)), int(radius), width)
-            drew = True
         for s in self.sparks:
             a = int(255 * fx.clamp01(s.life / s.max_life))
             sy = s.y + oy
             tail = (s.x - s.vx * 0.03, sy - s.vy * 0.03)
             pygame.draw.line(ov, (*s.color, a), tail, (s.x, sy), max(1, int(s.size * 0.6)))
             pygame.draw.circle(ov, (*s.color, a), (int(s.x), int(sy)), max(1, int(s.size / 2)))
-            drew = True
-        if drew:
-            screen.blit(ov, (0, 0))
+        self.layer.end(screen)
         for p in self.pops:  # the collected icon zooms up and fades
             k = p.age / p.life
             scale = 1.0 + 1.8 * fx.ease_out_cubic(k)
@@ -487,6 +507,18 @@ class PowerupFX:
                              (cx + math.cos(a) * r0, cy + math.sin(a) * r0), (cx + math.cos(a) * r1, cy + math.sin(a) * r1),
                              2 if long else 1)
 
+    def _tint_in_browser(self) -> None:
+        """The same vignettes and washes as below, as layers the browser composites over the game."""
+        keys = ("boost", "slow", "shield")
+        levels = [round(self.levels[k] * (0.45 if k == "shield" else 1.0), 2) for k in keys]
+        fills: list = [None, None]
+        if self.levels["slow"] > 0.02:
+            fills[0] = [90, 130, 255, round(34 * self.levels["slow"] / 255, 3)]
+        if self.flash:
+            color, left = self.flash
+            fills[1] = [*color, round(90 * min(1.0, left / 0.25) / 255, 2)]
+        web.set_tint([self.TREND_COLORS[k] for k in keys], VIGNETTE_STEPS, VIGNETTE_STEP, levels, fills)
+
     def draw_tint(self, screen: pygame.Surface) -> None:
         """Screen-edge colour grading plus the pickup flash."""
         if fx.lite():  # a thin coloured frame instead of tinting the whole screen
@@ -494,21 +526,21 @@ class PowerupFX:
                 if self.levels[key] > 0.5:
                     pygame.draw.rect(screen, self.TREND_COLORS[key], screen.get_rect(), 6)
             return
+        if web.IS_WEB:
+            self._tint_in_browser()
+            return
         for key in ("boost", "slow", "shield"):
             level = self.levels[key]
             if level > 0.02:
                 vig = _vignette(self.TREND_COLORS[key], screen.get_size())
                 vig.set_alpha(int(255 * level * (0.45 if key == "shield" else 1.0)))
-                screen.blit(vig, (0, 0))
+                for edge in _edges(screen.get_size()):
+                    screen.blit(vig, edge, edge)
         if self.levels["slow"] > 0.02:
-            wash = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
-            wash.fill((90, 130, 255, int(34 * self.levels["slow"])))
-            screen.blit(wash, (0, 0))
+            fx.wash(screen, (90, 130, 255), int(34 * self.levels["slow"]))
         if self.flash:
             color, left = self.flash
-            flash = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
-            flash.fill((*color, int(90 * min(1.0, left / 0.25))))
-            screen.blit(flash, (0, 0))
+            fx.wash(screen, color, int(90 * min(1.0, left / 0.25)))
 
 
 # ---------------------------------------------------------------------------

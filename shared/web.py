@@ -132,6 +132,82 @@ _JS = r"""
       r.readAsDataURL(f);
     };
   };
+  // Screen tints are composited by the browser (the graphics chip) instead of pixel by pixel in Python.
+  let tint = null;
+  function buildTint(c, colors, steps, step) {
+    const root = document.createElement("div");
+    root.id = "sk-tint";
+    root.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:10";
+    const layer = () => {
+      const d = document.createElement("canvas");
+      d.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;opacity:0";
+      root.appendChild(d); return d;
+    };
+    const edges = colors.map(() => layer());
+    const fills = [layer(), layer()];
+    fills.forEach(f => { f.width = f.height = 1; f.style.opacity = 1; });
+    document.body.appendChild(root);
+    tint = {root, edges, fills, colors, steps, step, size: ""};
+  }
+  sk.tint = function (state) {
+    const s = JSON.parse(state), c = document.getElementById("canvas");
+    if (!tint) buildTint(c, s.colors, s.steps, s.step);
+    if (tint.size !== c.width + "x" + c.height) {  // paint the edge gradients once per resolution
+      tint.size = c.width + "x" + c.height;
+      tint.edges.forEach((d, n) => {
+        d.width = c.width; d.height = c.height;
+        const g = d.getContext("2d"), rgb = tint.colors[n].join(","), w = tint.step;
+        for (let i = 0; i < tint.steps; i++) {
+          const alpha = Math.floor(125 * Math.pow(1 - i / tint.steps, 2.2)) / 255, at = i * w + w / 2;
+          g.strokeStyle = "rgba(" + rgb + "," + alpha + ")"; g.lineWidth = w;
+          g.strokeRect(at, at, c.width - 2 * at, c.height - 2 * at);
+        }
+      });
+    }
+    tint.edges.forEach((d, n) => { d.style.opacity = s.levels[n]; });
+    tint.fills.forEach((f, n) => {
+      const v = s.fills[n];
+      f.style.background = v ? "rgba(" + v.join(",") + ")" : "transparent";
+    });
+  };
+  sk.noTint = () => { if (tint) { tint.edges.forEach(d => d.style.opacity = 0);
+    tint.fills.forEach(f => f.style.background = "transparent"); } };
+
+  sk.release = function (text) {
+    const t = JSON.parse(text); sk.dialog = null;
+    const make = (tag, css, content) => {
+      const e = document.createElement(tag); e.style.cssText = css; if (content) e.textContent = content; return e; };
+    const wrap = make("div", "position:fixed;inset:0;z-index:1000;background:#000c;display:flex;overflow:auto;" +
+      "padding:16px;font-family:sans-serif;touch-action:pan-y");
+    wrap.id = "sk-dialog";
+    const box = make("div", "margin:auto;background:#1e1e2d;color:#fff;border:2px solid #6464a0;" +
+      "border-radius:14px;padding:16px;width:100%;max-width:460px");
+    const title = make("h3", "margin:0 0 10px", t.title);
+    const list = make("div", "", t.loading);
+    const all = make("a", "display:block;color:#9cf;margin:12px 0", t.all);
+    all.href = "https://github.com/Pavle012/Skakavi-krompir/releases/latest"; all.target = "_blank"; all.rel = "noopener";
+    const close = make("button", "width:100%;font-size:18px;padding:10px;border:0;border-radius:8px;color:#fff;" +
+      "background:#a02828", t.close);
+    close.onclick = () => { wrap.remove(); sk.dialog = {value: ""}; };
+    box.append(title, list, all, close); wrap.appendChild(box); document.body.appendChild(wrap);
+
+    const ua = navigator.userAgent;
+    const os = /Android|iPhone|iPad/.test(ua) ? "" : /Windows/.test(ua) ? "windows" : /Linux/.test(ua) ? "linux" : "";
+    const arm = /aarch64|arm64/i.test(ua);
+    const fits = n => os === "windows" ? /\.exe$|windows/i.test(n)
+      : os === "linux" && /linux|\.deb$/i.test(n) && /arm64|aarch64/i.test(n) === arm;
+    fetch("/release").then(r => { if (!r.ok) throw 0; return r.json(); }).then(release => {
+      list.textContent = ""; title.textContent = t.title + " \u00b7 " + release.tag;
+      release.assets.sort((a, b) => fits(b.name) - fits(a.name)).forEach(a => {
+        const link = make("a", "display:block;padding:10px;margin:6px 0;border-radius:8px;text-decoration:none;" +
+          "color:#fff;overflow-wrap:anywhere;background:" + (fits(a.name) ? "#248c46" : "#3a3a55"));
+        link.href = a.url; link.textContent = a.name + " (" + (a.size / 1048576).toFixed(0) + " MB)";
+        if (fits(a.name)) link.appendChild(make("small", "display:block;opacity:.85", t.recommended));
+        list.appendChild(link);
+      });
+    }).catch(() => { list.textContent = t.failed; });
+  };
+
   sk.dialogResult = () => sk.dialog === null ? "" : JSON.stringify(sk.dialog);
 
   // the remembered login is the only thing the game keeps in the browser
@@ -167,6 +243,29 @@ def origin() -> str:
 def window_size() -> tuple[int, int]:
     w, h = str(js().size()).split("x")
     return int(w), int(h)
+
+
+_tint = ""          # what the browser currently shows
+_tint_used = False  # whether this frame asked for a tint
+
+
+def set_tint(colors: list, steps: int, step: int, levels: list[float], fills: list) -> None:
+    """Edge gradients (one per colour, ``levels`` 0..1) and up to two ``[r, g, b, alpha 0..1]`` washes."""
+    global _tint, _tint_used
+    _tint_used = True
+    state = json.dumps({"colors": colors, "steps": steps, "step": step, "levels": levels, "fills": fills})
+    if state != _tint:
+        _tint = state
+        js().tint(state)
+
+
+def end_frame() -> None:
+    """Remove the tint as soon as a frame is drawn without one (menus, game over)."""
+    global _tint, _tint_used
+    if not _tint_used and _tint:
+        _tint = ""
+        js().noTint()
+    _tint_used = False
 
 
 def copy_text(text: str) -> None:
@@ -276,6 +375,12 @@ async def prompt(title: str, value: str = "", password: bool = False, max_len: i
                  ok: str = "OK", cancel: str = "X") -> Optional[str]:
     js().prompt(title, value, password, max_len, ok, cancel)
     return await _dialog_result()
+
+
+async def show_release(text: dict) -> None:
+    """The download list of the latest desktop release; returns when closed."""
+    js().release(json.dumps(text))
+    await _dialog_result()
 
 
 async def pick_file(title: str, extensions: list[str], cancel: str = "X") -> str:
