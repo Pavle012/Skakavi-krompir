@@ -25,6 +25,7 @@ from game import (
     menus,
     mpview,
     namecheck,
+    oilmode,
     options,
     particles,
     powerfx,
@@ -53,6 +54,7 @@ class RunSetup:
     ghost: Optional[dict] = None
     day: Optional[str] = None
     multiplayer: bool = False
+    oil: bool = False
 
 
 class App:
@@ -245,6 +247,9 @@ class App:
             day = sim.utc_today().isoformat()
             cfg = sim.RunConfig.standard(sim.daily_seed(day))
             return RunSetup(cfg, ghost=replays.best_for_day(day), day=day)
+        if res == "oil":
+            day = sim.utc_today().isoformat()
+            return RunSetup(sim.RunConfig.standard(sim.daily_seed(day)), day=day, oil=True)
         if res == "multiplayer":
             if await menus.handle_multiplayer(self) == "start":
                 return self._multiplayer_setup()
@@ -264,12 +269,16 @@ class App:
     def _multiplayer_setup(self) -> RunSetup:
         seed = self.mp_client.current_seed if self.mp_client and self.mp_client.current_seed is not None \
             else self._new_seed()
-        return RunSetup(sim.RunConfig.standard(seed), multiplayer=True)
+        oil = bool(self.mp_client and self.mp_client.mode == "oil")
+        return RunSetup(sim.RunConfig.standard(seed), multiplayer=True, oil=oil)
 
     async def play(self, setup: RunSetup) -> str:
         """Run (and restart) games until the player returns to the menu or quits."""
         while True:
-            outcome = await self.run_once(setup)
+            if setup.oil:
+                outcome = await oilmode.play(self, setup.cfg.seed, multiplayer=setup.multiplayer, day=setup.day)
+            else:
+                outcome = await self.run_once(setup)
             if outcome == "restart":
                 setup = self._next_setup(setup)
                 continue
@@ -285,6 +294,8 @@ class App:
             return setup
         if setup.multiplayer:
             return self._multiplayer_setup()
+        if setup.oil:
+            return setup
         if setup.day:
             return RunSetup(setup.cfg, ghost=replays.best_for_day(setup.day), day=setup.day)
         if setup.ghost:
@@ -333,6 +344,7 @@ class App:
         buttons = [
             menus.button(t("menu.start"), pygame_ui.BTN_GREEN, lambda: "start"),
             menus.button(t("menu.daily"), pygame_ui.BTN_ORANGE, lambda: "daily"),
+            menus.button(t("menu.oil"), pygame_ui.BTN_ORANGE, lambda: "oil"),
             menus.button(t("menu.multiplayer"), pygame_ui.BTN_PURPLE, lambda: "multiplayer"),
             menus.button(t("menu.achievements"), ((255, 215, 0), (218, 165, 32)), open_achievements),
             menus.button(t("menu.settings"), pygame_ui.BTN_PURPLE, settings_action),

@@ -500,13 +500,16 @@ async def show_lobby_screen(app, client: multiplayer.GameClient, is_admin: bool)
         names = [f"{client.name} {t('lobby.you')}"] + [p["name"] for p in client.remote_players.values()]
         app.discord.update(t("presence.lobby"), t("presence.players", count=len(names)), join_secret=client.session_id)
         lines = [t("lobby.players", count=len(names))] + names[:5]
-        if client.client_id and client.server_protocol < 2:
+        lines.insert(0, t("lobby.mode", mode=t("mode.RisingOil" if client.mode == "oil" else "mode.Flappy")))
+        if client.client_id and client.server_protocol < 3:
             lines.append(t("mp.old_server"))
         return lines
 
     buttons = []
     if is_admin:
         buttons.append(button(t("lobby.start"), BTN_GREEN, on_start))
+        buttons.append(button(t("lobby.mode_btn"), BTN_PURPLE,
+                              lambda: client.admin_mode("classic" if client.mode == "oil" else "oil")))
     buttons.append(button(t("lobby.players_btn"), BTN_BLUE, on_players))
     buttons.append(button(t("lobby.disconnect"), BTN_RED, leave))
     return await run_overlay(t("lobby.title"), info, buttons, on_esc=leave, per_frame=lobby_callback)

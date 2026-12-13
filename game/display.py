@@ -290,6 +290,12 @@ def _touch_scroll(incoming: list[pygame.event.Event]) -> list[pygame.event.Event
     return out
 
 
+def finger_pos(event: pygame.event.Event) -> tuple[int, int]:
+    """A ``FINGER*`` event (0..1 across the window) in canvas coordinates."""
+    w, h = pygame.display.get_surface().get_size()
+    return to_canvas((event.x * w, event.y * h), _plan)
+
+
 def events(scroll: bool = False) -> list[pygame.event.Event]:
     """``pygame.event.get()`` with mouse positions converted to canvas coordinates.
 

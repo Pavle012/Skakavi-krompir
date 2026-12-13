@@ -47,7 +47,7 @@ MAX_PLAYERS_PER_SESSION = 16
 SESSION_IDLE_SECONDS = 300
 MAX_SKIN_BYTES = 30000   # a potato skin is a tiny PNG (the client sends it at sprite size)
 MAX_SKIN_DIM = 256
-MP_PROTOCOL = 2  # 2: world distance + skins + round counter (shown in /health and the welcome packet)
+MP_PROTOCOL = 3  # 3: Rising Oil; 2: world distance + skins + round counter (shown in /health and the welcome packet)
 MAX_TEXT = 1024    # biggest websocket message, except for a skin
 MAX_SKIN_TEXT = MAX_SKIN_BYTES * 4 // 3 + 200
 MAX_WORLD_DIST = 5_000_000  # px a run can travel (30 min at the top speed is ~3M)
@@ -719,6 +719,10 @@ class MultiplayerSession:
         self.last_broadcast = 0.0
         self.empty_since = time.monotonic()
         self.task: Optional[asyncio.Task] = None
+        self.mode = "classic"
+        self.contenders: set = set()          # Rising Oil: who started the round that is still undecided
+        self.match_over = False
+        self.sabotage_times: dict = {}
 
     # --- lifecycle ---
     async def run(self) -> None:
@@ -731,12 +735,14 @@ class MultiplayerSession:
                     self.empty_since = t
                 elif t - self.empty_since > SESSION_IDLE_SECONDS:
                     break
+                await self.check_round()
                 if self.connections and self._all_ready():  # e.g. the last player who was not ready just left
                     await self.start_game()
                 if self.connections and (self.dirty or t - self.last_broadcast > 2.0):
                     self.dirty = False
                     self.last_broadcast = t
-                    await self.broadcast({"type": "state_update", "players": list(self.players.values())})
+                    await self.broadcast({"type": "state_update", "mode": self.mode,
+                                          "players": list(self.players.values())})
         finally:
             self.running = False
             close_session(self.session_id)
@@ -763,7 +769,7 @@ class MultiplayerSession:
         # ``in_round`` is False for someone who joined mid-round and is waiting for the next one.
         self.players[player_id] = {"id": player_id, "name": "Unknown", "x": 100, "y": -1000, "rot": 0,
                                    "dist": -sim.START_SCROLL, "alive": True, "ready": False, "score": 0,
-                                   "is_admin": False, "in_round": False}
+                                   "is_admin": False, "in_round": False, "wins": 0}
         self.dirty = True
         return player_id
 
@@ -815,6 +821,14 @@ class MultiplayerSession:
             self.dirty = True
             if self._all_ready():
                 await self.start_game()
+        elif kind == "admin_mode" and player["is_admin"]:
+            mode = packet.get("mode")
+            if mode in ("classic", "oil") and mode != self.mode:
+                self.mode, self.contenders, self.match_over, self.dirty = mode, set(), False, True
+                for other in self.players.values():
+                    other["wins"] = 0
+        elif kind == "sabotage":
+            await self._sabotage(websocket, player, packet.get("kind"))
         elif kind == "admin_start" and player["is_admin"]:
             await self.start_game()
         elif kind == "admin_kick" and player["is_admin"]:
@@ -827,6 +841,36 @@ class MultiplayerSession:
                     self.remove_player(target_socket)
                     await target_socket.close()
                     break
+
+    async def _sabotage(self, websocket, player: dict, kind) -> None:
+        now = time.monotonic()
+        if (self.mode != "oil" or kind not in ("grease", "ink", "surge") or player["id"] not in self.contenders
+                or not player["alive"] or now - self.sabotage_times.get(player["id"], -1e9) < 1.0):
+            return
+        self.sabotage_times[player["id"]] = now
+        for other in list(self.connections):
+            if other is not websocket:
+                try:
+                    await self.send(other, {"type": "sabotage", "kind": kind})
+                except Exception:
+                    self.remove_player(other)
+
+    async def check_round(self) -> None:
+        """Rising Oil: the last potato out of the oil takes the round; three rounds take the match."""
+        if len(self.contenders) < 2:
+            return
+        present = [p for pid, p in self.players.items() if pid in self.contenders]
+        alive = [p for p in present if p["alive"]]
+        if len(alive) > 1:
+            return
+        self.contenders = set()
+        if not present:
+            return
+        winner = alive[0] if alive else max(present, key=lambda p: p["dist"])
+        winner["wins"] += 1
+        self.match_over = winner["wins"] >= 3
+        self.dirty = True
+        await self.broadcast({"type": "round_over", "winner": winner["id"], "match": self.match_over})
 
     def _all_ready(self) -> bool:
         """Everyone who is in the current round is ready (players still waiting to join the next one don't block)."""
@@ -873,9 +917,15 @@ class MultiplayerSession:
         self.current_seed = int(time.time() * 1000)
         self.round_id += 1
         for player in self.players.values():
-            player.update(ready=False, alive=True, score=0, dist=-sim.START_SCROLL, in_round=True)
+            start = 0 if self.mode == "oil" else -sim.START_SCROLL
+            player.update(ready=False, alive=True, score=0, dist=start, in_round=True)
+            if self.match_over:
+                player["wins"] = 0
+        self.match_over = False
+        self.contenders = set(self.players) if self.mode == "oil" else set()
         self.dirty = True
-        await self.broadcast({"type": "start_game", "seed": self.current_seed, "round": self.round_id})
+        await self.broadcast({"type": "start_game", "seed": self.current_seed, "round": self.round_id,
+                              "mode": self.mode})
 
 
 multiplayer_sessions: dict[str, MultiplayerSession] = {}
@@ -950,7 +1000,8 @@ async def multiplayer_websocket(websocket: WebSocket, session_id: str):
         await websocket.close(code=1013)
         return
     await session.send(websocket, {"type": "welcome", "id": player_id, "seed": session.current_seed,
-                                    "round": session.round_id, "protocol": MP_PROTOCOL})
+                                    "round": session.round_id, "protocol": MP_PROTOCOL,
+                                    "mode": session.mode})
     try:
         while True:
             text = await websocket.receive_text()

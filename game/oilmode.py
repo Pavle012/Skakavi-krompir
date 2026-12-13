@@ -1,0 +1,286 @@
+"""Rising Oil: the game loop, drawing and input (the rules are in ``game/oil.py``)."""
+
+from __future__ import annotations
+
+import asyncio
+import math
+
+import pygame
+
+from game import controls, display, menus, mpview, oil, pygame_ui, records, settings, sim
+from game.i18n import t
+from shared import web
+
+COLORS = {"normal": (196, 168, 120), "crumble": (150, 105, 80), "butter": (255, 224, 90),
+          "bouncy": (100, 210, 130), "moving": (120, 170, 235)}
+PICKUPS = {"rocket": ((255, 110, 60), "^"), "shield": ((80, 220, 255), "O"), "sabotage": ((200, 90, 230), "!")}
+INK_SECONDS = 3.0
+
+
+def _text(surface, text, size, color, center):
+    pygame_ui.blit_center(surface, pygame_ui.font(size).render(text, True, color), center)
+
+
+def _buttons(canvas) -> dict[str, pygame.Rect]:
+    w, h = canvas.get_size()
+    size = 92
+    y = h - size - 14
+    return {"left": pygame.Rect(14, y, size, size), "right": pygame.Rect(26 + size, y, size, size),
+            "jump": pygame.Rect(w - size - 14, y, size, size)}
+
+
+async def play(app, seed: int, *, multiplayer: bool = False, day=None) -> str:
+    """One round. Returns ``"restart"``, ``"menu"`` or ``"exit"``."""
+    client = app.mp_client if multiplayer else None
+    climb = oil.Climb(seed)
+    s = settings.load()
+    fingers: dict[int, tuple[int, int]] = {}
+    touch = web.IS_WEB
+    acc = ink = notice_time = leave_armed = 0.0
+    notice, jump_latch, over, follow = "", False, "", None
+    hits = mpview.Hits()
+    best = records.best("RisingOil", "Normal", day)
+    if client:
+        client.round_result = None
+        client.attacks.clear()
+    app.discord.update(t("presence.mp_play") if client else t("presence.playing", mode=t("mode.RisingOil")))
+    app.clock.tick()
+
+    def say(text: str) -> None:
+        nonlocal notice, notice_time
+        notice, notice_time = text, 2.5
+
+    def toggle_ready() -> None:
+        me = next((r for r in client.roster() if r["is_you"]), {})
+        client.send_ready(not me.get("ready", False))
+
+    while True:
+        dt = min(app.clock.tick(0 if web.IS_WEB else s["max_fps"]) / 1000, 0.1)
+        await asyncio.sleep(0)
+        watching = bool(client) and (climb.dead or bool(over))
+        canvas = display.canvas()
+        buttons = _buttons(canvas)
+        paused = False
+
+        for event in display.events():
+            if event.type == pygame.QUIT:
+                return "exit"
+            if event.type in (pygame.FINGERDOWN, pygame.FINGERMOTION):
+                touch = True
+                pos = display.finger_pos(event)
+                fingers[event.finger_id] = pos
+                if event.type == pygame.FINGERDOWN and buttons["jump"].collidepoint(pos):
+                    jump_latch = True
+                continue
+            if event.type == pygame.FINGERUP:
+                fingers.pop(event.finger_id, None)
+                continue
+            action = app.controls.classify(event)
+            if action == controls.FULLSCREEN:
+                app.toggle_fullscreen()
+            elif action == controls.PAUSE:
+                if not client:
+                    paused = True
+                elif leave_armed > 0:
+                    return "menu"
+                else:
+                    leave_armed = 2.0
+                    say(t("oil.leave_again"))
+            elif action == controls.FOCUS_LOST and not client and s["auto_pause"]:
+                paused = True
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if watching:
+                    for key, rect in hits.buttons.items():
+                        if rect.collidepoint(event.pos):
+                            if key == "ready":
+                                toggle_ready()
+                            elif key == "start":
+                                client.admin_start()
+                            else:
+                                return "menu"
+                    for pid, rect in hits.kick.items():
+                        if client.is_admin and rect.collidepoint(event.pos):
+                            client.admin_kick(pid)
+                    for pid, rect in hits.rows.items():
+                        if rect.collidepoint(event.pos):
+                            follow = pid
+                elif not fingers and not getattr(event, "touch", False) and buttons["jump"].collidepoint(event.pos):
+                    jump_latch = True
+            elif event.type == pygame.KEYDOWN and watching and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                toggle_ready()
+            elif action == controls.JUMP or (event.type == pygame.KEYDOWN and event.key in (pygame.K_UP, pygame.K_w)):
+                jump_latch = True
+
+        if paused:
+            choice = await menus.run_overlay(t("mode.RisingOil"), [], [
+                menus.button(t("oil.resume"), pygame_ui.BTN_GREEN, lambda: "resume"),
+                menus.button(t("pause.main_menu"), pygame_ui.BTN_BLUE, lambda: "menu"),
+            ], on_esc=lambda: "resume")
+            if choice != "resume":
+                return "exit" if choice == "exit" else "menu"
+            fingers.clear()
+            app.clock.tick()
+            continue
+
+        # steering: keyboard, gamepad, held on-screen buttons
+        keys = pygame.key.get_pressed()
+        held = list(fingers.values())
+        if not fingers and pygame.mouse.get_pressed()[0]:
+            held = [display.mouse_pos()]
+        left = keys[pygame.K_LEFT] or keys[pygame.K_a] or any(buttons["left"].collidepoint(p) for p in held)
+        right = keys[pygame.K_RIGHT] or keys[pygame.K_d] or any(buttons["right"].collidepoint(p) for p in held)
+        move = int(bool(right)) - int(bool(left))
+        for joy in app.controls.joysticks.values():
+            axis = joy.get_axis(0) if joy.get_numaxes() else 0.0
+            hat = joy.get_hat(0)[0] if joy.get_numhats() else 0
+            if not move:
+                move = hat or (1 if axis > 0.4 else -1 if axis < -0.4 else 0)
+
+        others = {}
+        if client:
+            if client.should_start_game:
+                client.should_start_game = False
+                return "restart"
+            if client.connection_error or client.was_kicked:
+                return "menu"
+            client.update_interpolation(1 - math.exp(-dt * 20))
+            app.remote_skins.forget_missing(set(client.remote_players))
+            others = {pid: p for pid, p in list(client.remote_players.items()) if p["in_round"] and p["alive"]}
+            while client.attacks:
+                kind = client.attacks.pop(0)
+                if not climb.dead and not over:
+                    climb.attacked(kind)
+                    say(t(f"oil.hit_{kind}"))
+                    if kind == "ink":
+                        ink = INK_SECONDS
+            if client.round_result and not over:
+                winner = client.round_result["winner"]
+                won = winner == client.client_id
+                name = next((r["name"] for r in client.roster() if r["id"] == winner), "?")
+                key = "oil.match_won" if client.round_result["match"] else "oil.round_won"
+                over = t(key, name=t("mp.you") if won else name)
+
+        if not climb.dead and not over:
+            acc += dt
+            leader = max((p["curr_dist"] for p in others.values()), default=0.0)
+            while acc >= oil.STEP and not climb.dead:
+                acc -= oil.STEP
+                ev = climb.step(move, jump_latch, leader)
+                jump_latch = False
+                if ev.jumped:
+                    app.play_sound("jump")
+                if ev.pickup:
+                    app.play_sound("powerup")
+                    say(t(f"oil.got_{ev.pickup}"))
+                if ev.attack and client:
+                    client.send_sabotage(ev.attack)
+                if ev.died:
+                    app.play_sound("death")
+                    if not client:
+                        records.add(climb.score, app.name, "RisingOil", "Normal", day)
+            if client:
+                client.send_update(climb.x, 0, 0, not climb.dead, climb.score, dist=max(0.0, climb.y),
+                                   force=climb.dead)
+
+        if climb.dead and not client:
+            choice = await menus.run_overlay(
+                t("oil.fried"), [t("oil.height", m=climb.score), t("hud.best", pb=max(best, climb.score))], [
+                    menus.button(t("replay.again"), pygame_ui.BTN_GREEN, lambda: "restart"),
+                    menus.button(t("pause.main_menu"), pygame_ui.BTN_BLUE, lambda: "menu"),
+                ], on_esc=lambda: "menu", on_enter=lambda: "restart")
+            return choice if choice in ("restart", "menu") else "exit"
+
+        notice_time = max(0.0, notice_time - dt)
+        ink = max(0.0, ink - dt)
+        leave_armed = max(0.0, leave_armed - dt)
+
+        # --- drawing ---
+        canvas = display.canvas()
+        w, h = canvas.get_size()
+        ox = (w - int(oil.WIDTH)) // 2
+        cam_x, cam_y = climb.x, climb.y
+        watched = None
+        if client and (climb.dead or over) and others:
+            if follow not in others:
+                follow = max(others, key=lambda pid: others[pid]["curr_dist"])
+            watched = others[follow]
+            cam_y = watched["curr_dist"]
+
+        def sy(y: float, h: int = h, cam_y: float = cam_y) -> int:
+            return int(h * 0.62 - (y - cam_y))
+
+        canvas.fill((28, 24, 34))
+        pygame.draw.rect(canvas, (52, 44, 58), (ox, 0, int(oil.WIDTH), h))
+        for x in (ox - 12, ox + int(oil.WIDTH)):
+            pygame.draw.rect(canvas, (120, 125, 140), (x, 0, 12, h))
+
+        climb.level.ensure(cam_y + h)
+        for p in climb.level.platforms:
+            py = sy(p.y)
+            if py < -20 or py > h + 20 or not climb.solid(p):
+                continue
+            cx = ox + p.center(climb.steps) + (((climb.steps // 3) % 2) * 3 if p.index in climb.crumbling else 0)
+            color = COLORS["butter"] if climb.grease else COLORS[p.kind]
+            pygame.draw.rect(canvas, color, (cx - p.w / 2, py, p.w, 14), border_radius=6)
+            if p.pickup and p.index not in climb.taken:
+                col, mark = PICKUPS[p.pickup]
+                pygame.draw.circle(canvas, col, (int(cx), py - 24), 14)
+                _text(canvas, mark, 20, (255, 255, 255), (int(cx), py - 24))
+
+        def potato(sprites, x, y, label, canvas=canvas, ox=ox, sy=sy):
+            image = sprites.get(0)
+            canvas.blit(image, image.get_rect(midbottom=(int(ox + x), sy(y) + 4)))
+            _text(canvas, label, 16, (255, 255, 255), (int(ox + x), sy(y) - int(oil.BODY_H) - 16))
+
+        for pid, p in others.items():
+            potato(app.remote_skins.sprites(pid, client.skins.get(pid)), p["curr_x"], p["curr_dist"], p["name"])
+        if not climb.dead:
+            potato(app.sprites, cam_x, climb.y, t("mp.you") if client else "")
+            if climb.shield:
+                pygame.draw.circle(canvas, (80, 220, 255), (int(ox + climb.x), sy(climb.y) - 24), 40, 3)
+
+        # your own oil (while watching someone else it is not their oil, so it is hidden)
+        surface_y = sy(climb.oil)
+        if watched is None and surface_y < h:
+            wave = [(x, surface_y + math.sin(x * 0.04 + pygame.time.get_ticks() * 0.005) * 6)
+                    for x in range(ox, ox + int(oil.WIDTH) + 1, 20)]
+            pygame.draw.polygon(canvas, (240, 165, 25), wave + [(ox + oil.WIDTH, h), (ox, h)])
+            pygame.draw.lines(canvas, (255, 225, 110), False, wave, 4)
+
+        if ink > 0:
+            layer = pygame.Surface((w, h), pygame.SRCALPHA)
+            for i in range(7):
+                pos = (ox + (i * 233) % int(oil.WIDTH), 60 + (i * 179) % max(1, h - 160))
+                pygame.draw.circle(layer, (10, 5, 20, int(235 * min(1.0, ink))), pos, 60 + (i * 17) % 40)
+            canvas.blit(layer, (0, 0))
+
+        _text(canvas, t("oil.height", m=climb.score), 30, (255, 255, 255), (w // 2, 28))
+        if not client:
+            _text(canvas, t("hud.best", pb=max(best, climb.score)), 18, (210, 210, 225), (w // 2, 56))
+        if climb.steps < 240 and not climb.dead:
+            _text(canvas, t("oil.hint"), 18, (255, 230, 120), (w // 2, 90))
+        if notice_time > 0:
+            _text(canvas, notice, 26, (255, 230, 120), (w // 2, 130))
+        if over:
+            _text(canvas, over, 36, (255, 215, 80), (w // 2, h // 3))
+
+        hits = mpview.Hits()
+        if client:
+            roster = client.roster()
+            wins = "   ".join(f"{r['name']}: {r.get('wins', 0)}" for r in roster)
+            _text(canvas, wins, 18, (210, 210, 225), (w // 2, 56))
+            if climb.dead or over:
+                mouse = display.mouse_pos()
+                me = next((r for r in roster if r["is_you"]), {})
+                oy = display.field_offset(h)
+                mpview.draw_player_list(canvas, roster, oy, mouse=mouse, can_kick=client.is_admin, selectable=True,
+                                        followed_id=follow, hits=hits)
+                mpview.draw_spectator_panel(canvas, h - sim.HEIGHT, status=[t("oil.height", m=climb.score)],
+                                            my_ready=bool(me.get("ready")), is_host=client.is_admin,
+                                            mouse=mouse, hits=hits)
+        if touch and not climb.dead and not over:
+            for name, rect in _buttons(canvas).items():
+                pygame_ui.draw_rounded_rect(canvas, (30, 30, 45), rect, radius=18, border=2,
+                                            border_color=(200, 200, 230))
+                _text(canvas, {"left": "<", "right": ">", "jump": "^"}[name], 44, (255, 255, 255), rect.center)
+        display.present()

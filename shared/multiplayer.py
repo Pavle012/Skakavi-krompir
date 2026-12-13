@@ -81,6 +81,9 @@ class GameClient:
 
         # Event flags polled by the main thread
         self.should_start_game = False
+        self.mode = "classic"                      # "classic" or "oil", chosen by the host
+        self.round_result: Optional[dict] = None   # Rising Oil: {"winner": id, "match": bool}
+        self.attacks: list[str] = []               # sabotage the others sent us
         self.was_kicked = False
         self.connection_error = False
         self.last_error = ""  # human-readable reason of the last connection failure
@@ -145,14 +148,17 @@ class GameClient:
             self.current_seed = packet["seed"]
             self.round_id = packet.get("round", 0)
             self.server_protocol = packet.get("protocol", 1)
+            self.mode = packet.get("mode", "classic")
         elif p_type == "state_update":
+            self.mode = packet.get("mode", self.mode)
             active_ids = []
             for p in packet.get("players", []):
                 p_id = p["id"]
                 active_ids.append(p_id)
                 dist = p.get("dist", 0.0)
                 info = {"name": p["name"], "alive": p["alive"], "score": p["score"], "ready": p["ready"],
-                        "in_round": p.get("in_round", True), "is_admin": p.get("is_admin", False)}
+                        "in_round": p.get("in_round", True), "is_admin": p.get("is_admin", False),
+                        "wins": p.get("wins", 0)}
                 if p_id == self.client_id:
                     self.self_state = {**info, "id": p_id}
                     continue
@@ -181,7 +187,14 @@ class GameClient:
         elif p_type == "start_game":
             self.current_seed = packet["seed"]
             self.round_id = packet.get("round", self.round_id)
+            self.mode = packet.get("mode", "classic")
+            self.round_result = None
             self.should_start_game = True
+        elif p_type == "round_over":
+            self.round_result = {"winner": packet.get("winner"), "match": bool(packet.get("match"))}
+        elif p_type == "sabotage":
+            if packet.get("kind") in ("grease", "ink", "surge"):
+                self.attacks.append(packet["kind"])
         elif p_type == "kicked":
             self.was_kicked = True
             self.disconnect()
@@ -227,6 +240,12 @@ class GameClient:
 
     def send_ready(self, ready_state: bool) -> None:
         self.send({"type": "ready", "ready": ready_state})
+
+    def admin_mode(self, mode: str) -> None:
+        self.send({"type": "admin_mode", "mode": mode})
+
+    def send_sabotage(self, kind: str) -> None:
+        self.send({"type": "sabotage", "kind": kind})
 
     def admin_start(self) -> None:
         self.send({"type": "admin_start"})
