@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import random
 import threading
 import time
 from collections.abc import Callable
@@ -20,7 +21,7 @@ from typing import Any, Optional
 
 import pygame
 
-from game import display, fx, pygame_ui
+from game import display, fx, mpview, pygame_ui
 from game.i18n import t
 from game.pygame_ui import BTN_BLUE, BTN_GREEN, BTN_PURPLE, BTN_RED
 from shared import friends_client, web
@@ -32,6 +33,7 @@ MAX_VISIBLE = 3
 INFO_TTL, ACTION_TTL = 4.5, 11.0
 INVITED_SECONDS = 30.0
 ARRIVAL_FLASH = 1.4
+UPLOAD_RETRY = 30.0
 
 ACCENT = {"online": (46, 204, 113), "request": (52, 152, 219), "invite": (230, 126, 34),
           "missed": (255, 195, 0), "info": (150, 150, 175)}
@@ -118,6 +120,10 @@ class Hub:
         self._seen_invites: set[int] = set()
         self._answered_requests: set[str] = set()
         self._answered_invites: set[int] = set()
+        self.own_png: Optional[bytes] = None     # our potato, shown to the other online players
+        self.skin_raw: dict[str, tuple[str, bytes]] = {}  # name -> (hash, PNG) of the others' potatoes
+        self._skin_fetching: set[str] = set()
+        self._last_upload = -1e9
 
     # ------------------------------------------------------------------
     # Polling
@@ -158,6 +164,7 @@ class Hub:
                 self._push(Toast("online", t("social.toast_online", name=name), INFO_TTL, name=name))
         self._online_friends = friends_now
         self.requested = {n for n in self.requested if any(p["name"] == n and not p.get("friend") for p in self.players)}
+        self._sync_skins(state)
 
         listed = [r for r in (state.get("requests") or []) if isinstance(r, dict) and r.get("requester")]
         self._answered_requests &= {r["requester"] for r in listed}
@@ -187,6 +194,46 @@ class Hub:
         if first and self.missed_count:
             self._push(Toast("missed", t("social.toast_missed", count=self.missed_count), INFO_TTL))
         self.loaded = True
+
+    def _sync_skins(self, state: dict) -> None:
+        """Upload our potato when the server doesn't show it yet; fetch the ones we haven't seen."""
+        me = state.get("me") if isinstance(state.get("me"), dict) else {}
+        if self.own_png and me.get("skin") != friends_client.skin_hash(self.own_png) \
+                and self.clock() - self._last_upload > UPLOAD_RETRY:
+            self._last_upload = self.clock()
+            web.spawn(friends_client.upload_skin, self.own_png)
+        names = {p["name"] for p in self.players}
+        for name in [n for n in self.skin_raw if n not in names]:
+            del self.skin_raw[name]
+        for p in self.players:
+            name, wanted = p["name"], p.get("skin") or ""
+            have = self.skin_raw.get(name)
+            if wanted and (have is None or have[0] != wanted) and name not in self._skin_fetching:
+                self._skin_fetching.add(name)
+                web.spawn(self._fetch_skin, name)
+
+    def _fetch_skin(self, name: str) -> None:
+        try:
+            got = friends_client.player_skin(name)
+            if got:
+                self.skin_raw[name] = got
+        finally:
+            self._skin_fetching.discard(name)
+
+    def player(self, name: str) -> Optional[dict]:
+        return next((p for p in self.players if p["name"] == name), None)
+
+    def action_for(self, p: dict) -> tuple[str, tuple, bool]:
+        """(label, colors, enabled) of the button for a player: add friend, accept, invite..."""
+        if p.get("friend"):
+            if self.recently_invited(p["name"]):
+                return t("social.invited"), GREY, False
+            return t("social.invite"), BTN_BLUE, True
+        if p.get("incoming"):
+            return t("social.accept"), BTN_GREEN, True
+        if p.get("requested") or p["name"] in self.requested:
+            return t("social.requested"), GREY, False
+        return t("social.add"), BTN_PURPLE, True
 
     def _push(self, toast: Toast) -> None:
         if not any(x.kind == toast.kind and x.name == toast.name and x.key == toast.key and x.text == toast.text
@@ -280,7 +327,7 @@ class Hub:
         self.toasts = [x for x in self.toasts if x.leaving < SLIDE_OUT]
 
     def layout(self, width: int) -> list[ToastView]:
-        views, y = [], 14
+        views, y = [], 64  # below the corner icons
         for toast in self.toasts[:MAX_VISIBLE]:
             h = 84 if toast.actionable else 52
             off = (1 - fx.ease_out_back(fx.clamp01(toast.age / SLIDE_IN))) * (TOAST_W + 40)
@@ -378,204 +425,316 @@ def _draw_icon(screen: pygame.Surface, kind: str, center: tuple[int, int], t_now
 
 
 # ---------------------------------------------------------------------------
-# The "Online now" panel
+# The sky: everyone who is online floats around as their own potato
 # ---------------------------------------------------------------------------
-class PlayersPanel:
-    """Everyone who is online, each with a button: add friend, accept, or invite to a game."""
+SPRITE_H = 56
+MAX_FLOATERS = 24
+CARD_W, CARD_H = 214, 104
+ME = "\0me"  # key of our own potato (player names can't contain a NUL)
 
-    width = 380
-    ROW_H = 52
 
-    def __init__(self, hub: Hub):
-        self.hub = hub
-        self.tab = "all"
-        self.scroll = 0.0
-        self.elapsed = 0.0
+@dataclass
+class Floater:
+    name: str
+    x: float
+    base_y: float
+    vx: float
+    phase: float
+    born: float
+    leaving: float = -1.0
+    hop: float = 0.0
+    bob: float = 0.0
+
+    @property
+    def me(self) -> bool:
+        return self.name == ME
+
+
+class PotatoSky:
+    """Menu scene: each online player (and you) is a floating potato with a name tag.
+
+    Click a potato for a small card with the button that fits (add friend, accept, invite and host).
+    ``draw`` goes behind the menu buttons, ``draw_top`` (corner icons, the card) in front of them.
+    Event results follow the :class:`Hub` convention: ``None`` = not handled, else ``(result,)``.
+    """
+
+    def __init__(self, hub: Hub, own: pygame.Surface, default: pygame.Surface):
+        self.hub, self.own, self.default = hub, own, default
+        self.floaters: list[Floater] = []
+        self.rng = random.Random()
+        self.t = 0.0
+        self.card: Optional[str] = None
+        self.card_age = 0.0
+        self.blocked: list[pygame.Rect] = []   # menu buttons: clicks there are not for the potatoes
+        self.size = (800, 600)
         self.hover = fx.HoverAnim()
-        self.born: dict[str, float] = {}
-        self.last_count = 0
-        self.pop = 0.0
+        self._pos: dict[str, tuple[float, float, float]] = {}  # name -> (x, y, scale) as last drawn
+        self._sprites: dict[str, tuple[str, pygame.Surface]] = {}
 
-    # --- data ---
-    def rows(self) -> list[dict]:
-        return [p for p in self.hub.players if self.tab == "all" or p.get("friend")]
+    # --- population ---
+    def _sync(self, w: int, h: int) -> None:
+        wanted = [ME] + [p["name"] for p in self.hub.players[:MAX_FLOATERS - 1]]
+        present = {f.name for f in self.floaters if f.leaving < 0}
+        for name in wanted:
+            if name not in present:
+                self.floaters.append(Floater(
+                    name, self.rng.uniform(50, max(60, w - 50)), self.rng.uniform(90, max(100, h * 0.72)),
+                    self.rng.choice((-1, 1)) * self.rng.uniform(8, 22), self.rng.uniform(0, 6.28), self.t))
+        for f in self.floaters:
+            if f.leaving < 0 and f.name not in wanted:
+                f.leaving = 0.0
+        for name in [n for n in self._sprites if n not in wanted]:
+            del self._sprites[name]
+        if self.card and self.card not in wanted:
+            self.card = None
 
-    def action_for(self, p: dict) -> tuple[str, tuple, bool]:
-        """(label, colors, enabled) of the button on a player's row."""
-        if p.get("friend"):
-            if self.hub.recently_invited(p["name"]):
-                return t("social.invited"), GREY, False
-            return t("social.invite"), BTN_BLUE, True
-        if p.get("incoming"):
-            return t("social.accept"), BTN_GREEN, True
-        if p.get("requested") or p["name"] in self.hub.requested:
-            return t("social.requested"), GREY, False
-        return t("social.add"), BTN_PURPLE, True
+    def _update(self, dt: float, w: int, h: int) -> None:
+        low = max(100.0, h * 0.74)
+        for f in self.floaters:
+            if f.leaving >= 0:
+                f.leaving += dt
+            f.hop = max(0.0, f.hop - dt * 1.5)
+            if f.name == self.card:
+                continue  # the potato you are talking to holds still
+            f.x += f.vx * dt
+            if f.x < 40:
+                f.x, f.vx = 40, abs(f.vx)
+            elif f.x > w - 40:
+                f.x, f.vx = w - 40, -abs(f.vx)
+            f.base_y = max(80.0, min(low, f.base_y))
+            f.bob = math.sin(self.t * 1.3 + f.phase) * 7
+        self.floaters = [f for f in self.floaters if f.leaving < 0.35]
+        for i, a in enumerate(self.floaters):  # gently push overlapping potatoes apart
+            for b in self.floaters[i + 1:]:
+                dx, dy = b.x - a.x, b.base_y - a.base_y
+                dist = math.hypot(dx, dy)
+                if 0 < dist < 76:
+                    push = (76 - dist) * min(1.0, dt * 3) * 0.5
+                    ux, uy = dx / dist, dy / dist
+                    if a.name != self.card:
+                        a.x, a.base_y = a.x - ux * push, a.base_y - uy * push
+                    if b.name != self.card:
+                        b.x, b.base_y = b.x + ux * push, b.base_y + uy * push
+                elif dist == 0:
+                    b.x += 1.0
 
-    # --- layout ---
-    def _tabs(self, rect: pygame.Rect) -> tuple[pygame.Rect, pygame.Rect]:
-        return (pygame.Rect(rect.x + 14, rect.y + 52, 110, 28), pygame.Rect(rect.x + 132, rect.y + 52, 120, 28))
+    def _sprite(self, f: Floater) -> pygame.Surface:
+        entry = None if f.me else self.hub.skin_raw.get(f.name)
+        token = f"own{id(self.own)}" if f.me else (entry[0] if entry else "default")
+        cached = self._sprites.get(f.name)
+        if cached and cached[0] == token:
+            return cached[1]
+        try:
+            image = self.own if f.me else (mpview.decode_skin(entry[1]) if entry else self.default)
+        except Exception:  # a broken skin must never break the menu
+            image = self.default
+        width = max(8, int(image.get_width() * SPRITE_H / max(1, image.get_height())))
+        sprite = pygame.transform.smoothscale(image, (width, SPRITE_H))
+        self._sprites[f.name] = (token, sprite)
+        return sprite
 
-    def _list(self, rect: pygame.Rect) -> pygame.Rect:
-        return pygame.Rect(rect.x + 10, rect.y + 92, rect.w - 20, rect.h - 104)
+    # --- geometry ---
+    def _icons(self, w: int) -> dict[str, pygame.Rect]:
+        bell = pygame.Rect(w - 54, 10, 44, 44)
+        icons = {"bell": bell}
+        if friends_client.is_signed_in():
+            icons["pill"] = pygame.Rect(bell.x - 10 - 104, 15, 104, 34)
+        return icons
 
-    def _button(self, row_rect: pygame.Rect) -> pygame.Rect:
-        return pygame.Rect(row_rect.right - 112, row_rect.y + (row_rect.h - 30) // 2, 102, 30)
+    def _card_rect(self, name: str) -> pygame.Rect:
+        x, y, _scale = self._pos.get(name, (self.size[0] / 2, self.size[1] / 2, 1.0))
+        w, h = self.size
+        rect = pygame.Rect(0, 0, CARD_W, CARD_H)
+        rect.centerx = int(max(8 + CARD_W // 2, min(w - 8 - CARD_W // 2, x)))
+        rect.top = int(y + SPRITE_H / 2 + 36)
+        if rect.bottom > h - 8:
+            rect.bottom = int(y - SPRITE_H / 2 - 10)
+        return rect
 
-    def _sign_in_rect(self, rect: pygame.Rect) -> pygame.Rect:
-        return pygame.Rect(0, 0, 170, 40).move(rect.centerx - 85, rect.centery + 30)
+    @staticmethod
+    def _card_button(card: pygame.Rect) -> pygame.Rect:
+        return pygame.Rect(card.x + 12, card.bottom - 46, card.w - 24, 34)
 
-    def _max_scroll(self, rect: pygame.Rect) -> float:
-        return max(0.0, len(self.rows()) * self.ROW_H - self._list(rect).h)
+    def _hit(self, pos) -> Optional[str]:
+        for f in sorted(self.floaters, key=lambda fl: -self._pos.get(fl.name, (0, 0, 1))[1]):
+            if f.leaving >= 0 or f.name not in self._pos:
+                continue
+            x, y, scale = self._pos[f.name]
+            sprite = self._sprites.get(f.name)
+            half_w = (sprite[1].get_width() if sprite else 40) / 2 * scale + 6
+            if pygame.Rect(x - half_w, y - SPRITE_H / 2 * scale - 4, half_w * 2, SPRITE_H * scale + 34).collidepoint(pos):
+                return f.name
+        return None
 
     # --- events ---
-    def handle_event(self, event, rect: pygame.Rect) -> Optional[tuple]:
-        if not friends_client.is_signed_in():
-            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and self._sign_in_rect(rect).collidepoint(event.pos):
-                return ("sign_in",)
+    def handle_event(self, event, size: tuple[int, int]) -> Optional[tuple]:
+        self.size = size
+        signed_in = friends_client.is_signed_in()
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE and self.card:
+                self.card = None
+                return (None,)
+            if event.key == pygame.K_o:
+                return ("players" if signed_in else "sign_in",)
+            if event.key == pygame.K_n:
+                return ("notifications" if signed_in else "sign_in",)
             return None
-        if event.type == pygame.MOUSEWHEEL and rect.collidepoint(display.mouse_pos()):
-            self.scroll = max(0.0, min(self._max_scroll(rect), self.scroll - event.y * 44))
+        if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
+            return None
+        icons = self._icons(size[0])
+        if icons["bell"].collidepoint(event.pos):
+            return ("notifications" if signed_in else "sign_in",)
+        if "pill" in icons and icons["pill"].collidepoint(event.pos):
+            return ("players",)
+        if self.card:
+            card = self._card_rect(self.card)
+            if card.collidepoint(event.pos):
+                return self._card_action(event.pos, card)
+        if any(r.collidepoint(event.pos) for r in self.blocked):
+            self.card = None
+            return None
+        name = self._hit(event.pos)
+        if name == ME:
+            for f in self.floaters:
+                if f.me:
+                    f.hop = 1.0  # a little hop
+            self.card = None
             return (None,)
-        if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1 or not rect.collidepoint(event.pos):
-            return None
-        for name, tab_rect in zip(("all", "friends"), self._tabs(rect)):
-            if tab_rect.collidepoint(event.pos) and self.tab != name:
-                self.tab, self.scroll = name, 0.0
-                return (None,)
-        lst = self._list(rect)
-        if lst.collidepoint(event.pos):
-            for idx, p in enumerate(self.rows()):
-                row = pygame.Rect(lst.x, lst.y + idx * self.ROW_H - int(self.scroll), lst.w, self.ROW_H - 6)
-                if not self._button(row).collidepoint(event.pos):
-                    continue
-                label, _colors, enabled = self.action_for(p)
-                if not enabled:
-                    return (None,)
-                if p.get("friend"):
-                    return (("host_invite", p["name"]),)
-                if p.get("incoming"):
-                    self.hub.answer_request(p["name"], True)
-                else:
-                    self.hub.send_friend_request(p["name"])
-                return (None,)
+        if name:
+            self.card, self.card_age = (None if name == self.card else name), 0.0
+            return (None,)
+        if self.card:
+            self.card = None
+        return None
+
+    def _card_action(self, pos, card: pygame.Rect) -> tuple:
+        player = self.hub.player(self.card or "")
+        if player is None or not self._card_button(card).collidepoint(pos):
+            return (None,)
+        _label, _colors, enabled = self.hub.action_for(player)
+        if not enabled:
+            return (None,)
+        if player.get("friend"):
+            self.card = None
+            return (("host_invite", player["name"]),)
+        if player.get("incoming"):
+            self.hub.answer_request(player["name"], True)
+        else:
+            self.hub.send_friend_request(player["name"])
         return (None,)
 
     # --- drawing ---
-    def draw(self, screen: pygame.Surface, dt: float, rect: pygame.Rect) -> None:
-        self.elapsed += dt
-        panel = pygame.Surface(rect.size, pygame.SRCALPHA)
-        pygame_ui.draw_rounded_rect(panel, (22, 24, 36, 228), panel.get_rect(), radius=16)
-        screen.blit(panel, rect)
-        pygame.draw.rect(screen, (96, 120, 190), rect, width=2, border_radius=16)
-        signed_in = friends_client.is_signed_in()
-        rows = self.rows()
-
-        # header: pulsing dot, title, player count that pops when it changes
-        total = len(self.hub.players)
-        if total != self.last_count:
-            self.last_count, self.pop = total, 1.0
-        self.pop = max(0.0, self.pop - dt * 3)
-        pulse = 1 + 0.2 * math.sin(self.elapsed * 4)
-        dot = (46, 204, 113) if signed_in else (120, 124, 140)
-        pygame.draw.circle(screen, fx.lerp_color(dot, (22, 24, 36), 0.6), (rect.x + 28, rect.y + 28), int(11 * pulse))
-        pygame.draw.circle(screen, dot, (rect.x + 28, rect.y + 28), 6)
-        screen.blit(pygame_ui.font(26).render(t("social.online_title"), True, (240, 242, 250)), (rect.x + 48, rect.y + 13))
-        if signed_in and self.hub.loaded:
-            badge = pygame_ui.font(int(18 + 6 * self.pop)).render(str(total), True, (255, 255, 255))
-            brect = badge.get_rect(center=(rect.right - 34, rect.y + 28))
-            pygame_ui.draw_rounded_rect(screen, (60, 80, 150), brect.inflate(16, 8), radius=12)
-            screen.blit(badge, brect)
-
-        if not signed_in:
-            self._draw_message(screen, rect, t("social.sign_in_prompt"))
-            sign_in = self._sign_in_rect(rect)
-            hot = sign_in.collidepoint(display.mouse_pos())
-            pygame_ui.draw_button(screen, sign_in, t("social.sign_in"), BTN_GREEN[0], BTN_GREEN[1],
-                                  self.hover.update("signin", hot, dt), 22)
-            return
-
-        friends_total = sum(1 for p in self.hub.players if p.get("friend"))
+    def draw(self, screen: pygame.Surface, dt: float) -> None:
+        w, h = screen.get_size()
+        self.size = (w, h)
+        self.t += dt
+        self.hub.tick()
+        self._sync(w, h)
+        self._update(dt, w, h)
         mouse = display.mouse_pos()
-        for name, tab_rect, label in (("all", self._tabs(rect)[0], t("social.tab_all", n=total)),
-                                      ("friends", self._tabs(rect)[1], t("social.tab_friends", n=friends_total))):
-            active = self.tab == name
-            hot = tab_rect.collidepoint(mouse)
-            color = (70, 100, 190) if active else ((52, 56, 78) if not hot else (64, 70, 100))
-            pygame_ui.draw_rounded_rect(screen, color, tab_rect, radius=14)
-            pygame_ui.blit_center(screen, pygame_ui.fit_text(label, tab_rect.w - 10, 16, (240, 240, 250)),
-                                  tab_rect.center)
+        hover_name = None if any(r.collidepoint(mouse) for r in self.blocked) else self._hit(mouse)
+        for f in sorted(self.floaters, key=lambda fl: fl.base_y):
+            self._draw_floater(screen, f, dt, f.name == hover_name or f.name == self.card)
 
-        lst = self._list(rect)
-        if not self.hub.loaded:
-            self._draw_message(screen, rect, t("social.connecting"), bounce=True)
+    def _draw_floater(self, screen: pygame.Surface, f: Floater, dt: float, hot: bool) -> None:
+        sprite = self._sprite(f)
+        player = None if f.me else self.hub.player(f.name)
+        y = f.base_y + f.bob
+        drop = fx.clamp01((self.t - f.born) / 0.9)
+        if drop < 1:  # arrives from above with a little overshoot
+            y = fx.lerp(-70, y, fx.ease_out_back(drop))
+        if f.hop:
+            y -= math.sin(f.hop * math.pi) * 46
+        scale = (1 + 0.2 * self.hover.update(f.name, hot, dt)) * (1 - fx.clamp01(f.leaving / 0.35))
+        if scale <= 0.02:
             return
-        if not rows:
-            self._draw_message(screen, rect, t("social.alone") if self.tab == "all" else t("social.no_friends_online"),
-                               t("social.alone2"), bounce=True)
-            return
-        self.scroll = max(0.0, min(self._max_scroll(rect), self.scroll))
-        screen.set_clip(lst)
-        for idx, p in enumerate(rows):
-            self._draw_row(screen, lst, idx, p, dt, mouse)
-        screen.set_clip(None)
-        if self._max_scroll(rect) > 0:  # slim scrollbar
-            track = pygame.Rect(rect.right - 8, lst.y, 4, lst.h)
-            thumb_h = max(24, int(lst.h * lst.h / (len(rows) * self.ROW_H)))
-            thumb_y = track.y + int((track.h - thumb_h) * self.scroll / self._max_scroll(rect))
-            pygame.draw.rect(screen, (70, 74, 100), track, border_radius=2)
-            pygame.draw.rect(screen, (140, 160, 230), (track.x, thumb_y, 4, thumb_h), border_radius=2)
+        self._pos[f.name] = (f.x, y, scale)
+        friend = bool(player and player.get("friend"))
+        flash = 1 - (self.hub.clock() - self.hub.joined_at.get(f.name, -1e9)) / ARRIVAL_FLASH
+        if flash > 0:  # ring that expands around somebody who just arrived
+            ring = fx.lerp_color((46, 204, 113) if friend else (255, 255, 255), (190, 225, 250), 1 - fx.clamp01(flash))
+            pygame.draw.circle(screen, ring, (int(f.x), int(y)), int(30 + (1 - flash) * 50), 3)
+        angle = 0.0 if fx.lite() else math.sin(self.t * 0.9 + f.phase) * 9 + f.vx * 0.3 + (f.hop * 25 if f.me else 0)
+        image = pygame.transform.rotozoom(sprite, angle, scale)
+        screen.blit(image, image.get_rect(center=(int(f.x), int(y))))
 
-    def _draw_row(self, screen: pygame.Surface, lst: pygame.Rect, idx: int, p: dict, dt: float, mouse) -> None:
-        name = p["name"]
-        born = self.born.setdefault(name, self.elapsed + min(idx, 8) * 0.05)
-        k = fx.clamp01((self.elapsed - born) / 0.3)
-        slide = int((1 - fx.ease_out_cubic(k)) * 70)
-        row = pygame.Rect(lst.x + slide, lst.y + idx * self.ROW_H - int(self.scroll), lst.w, self.ROW_H - 6)
-        if row.bottom < lst.top or row.top > lst.bottom:
+        text = t("social.you") if f.me else f.name
+        border = (255, 205, 60) if f.me else ((46, 204, 113) if friend else (140, 160, 200))
+        label = pygame_ui.fit_text(text, 110, 14, (250, 250, 255) if hot or f.me else (225, 230, 245))
+        extra = 12 if player and player.get("hosting") else 0
+        tag = pygame.Rect(0, 0, label.get_width() + 18 + extra, 21)
+        tag.center = (int(f.x), int(y + SPRITE_H * scale / 2 + 12))
+        pygame_ui.draw_rounded_rect(screen, (28, 32, 50) if not hot else (44, 50, 78), tag, radius=10, border=2,
+                                    border_color=border)
+        screen.blit(label, (tag.x + 9 + extra, tag.y + (tag.h - label.get_height()) // 2))
+        if extra:  # orange dot: hosting a game
+            pygame.draw.circle(screen, (255, 160, 60), (tag.x + 12, tag.centery), 4)
+
+    def draw_top(self, screen: pygame.Surface, dt: float) -> None:
+        w = screen.get_width()
+        mouse = display.mouse_pos()
+        signed_in = friends_client.is_signed_in()
+        icons = self._icons(w)
+        bell = icons["bell"]
+        count = self.hub.missed_count
+        hot = bell.collidepoint(mouse)
+        pygame.draw.circle(screen, (58, 66, 104) if hot else (34, 38, 60), bell.center, 22)
+        pygame.draw.circle(screen, (150, 170, 235) if hot else (96, 120, 190), bell.center, 22, 2)
+        cx, cy = bell.center
+        if signed_in:
+            shake = math.sin(self.t * 18) * 2 if count and (self.t % 3) < 0.5 else 0
+            cx += int(shake)
+            col = (255, 214, 90) if count else (225, 230, 245)
+            pygame.draw.circle(screen, col, (cx, cy - 3), 8)
+            pygame.draw.polygon(screen, col, [(cx - 8, cy - 3), (cx + 8, cy - 3), (cx + 12, cy + 7), (cx - 12, cy + 7)])
+            pygame.draw.circle(screen, col, (cx, cy + 10), 3)
+        else:  # not signed in: the icon is a person that opens the sign-in
+            pygame.draw.circle(screen, (225, 230, 245), (cx, cy - 5), 6)
+            pygame.draw.ellipse(screen, (225, 230, 245), (cx - 11, cy + 3, 22, 14))
+        if signed_in and count:
+            bub = pygame_ui.font(16).render(str(min(count, 99)), True, (255, 255, 255))
+            brect = bub.get_rect(center=(bell.right - 4, bell.top + 4)).inflate(10, 4)
+            brect.width = max(brect.width, brect.height)
+            pygame_ui.draw_rounded_rect(screen, (231, 60, 60), brect, radius=brect.h // 2, border=2,
+                                        border_color=(255, 255, 255))
+            screen.blit(bub, bub.get_rect(center=brect.center))
+        tip = None
+        if hot:
+            tip = t("social.tip_notifications") if signed_in else t("social.sign_in")
+        pill = icons.get("pill")
+        if pill is not None:
+            phot = pill.collidepoint(mouse)
+            pygame_ui.draw_rounded_rect(screen, (58, 66, 104) if phot else (34, 38, 60), pill, radius=17, border=2,
+                                        border_color=(150, 170, 235) if phot else (96, 120, 190))
+            pulse = 1 + 0.2 * math.sin(self.t * 4)
+            pygame.draw.circle(screen, (46, 204, 113), (pill.x + 18, pill.centery), int(5 * pulse))
+            screen.blit(pygame_ui.fit_text(t("social.online_count", n=len(self.hub.players) + 1), pill.w - 40, 16,
+                                           (235, 240, 250)), (pill.x + 30, pill.y + 8))
+            if phot:
+                tip = t("social.tip_players")
+        if tip:
+            surf = pygame_ui.font(15).render(tip, True, (245, 247, 252))
+            box = surf.get_rect(midtop=(min(w - surf.get_width() // 2 - 14, bell.centerx), bell.bottom + 8)).inflate(16, 8)
+            pygame_ui.draw_rounded_rect(screen, (24, 26, 40), box, radius=8, border=1, border_color=(96, 120, 190))
+            screen.blit(surf, surf.get_rect(center=box.center))
+        self._draw_card(screen, dt, mouse)
+
+    def _draw_card(self, screen: pygame.Surface, dt: float, mouse) -> None:
+        player = self.hub.player(self.card or "")
+        if not self.card or player is None or self.card not in self._pos:
             return
-        hot = row.collidepoint(mouse)
-        color = (58, 63, 90) if hot else (40, 43, 62)
-        flash = 1 - (self.hub.clock() - self.hub.joined_at.get(name, -1e9)) / ARRIVAL_FLASH
-        if flash > 0:
-            color = fx.lerp_color(color, (50, 120, 84), fx.clamp01(flash))
-        pygame_ui.draw_rounded_rect(screen, color, row, radius=10)
-        friend = bool(p.get("friend"))
-        if friend:
-            pygame.draw.rect(screen, (46, 204, 113), (row.x, row.y + 8, 4, row.h - 16), border_radius=2)
-        dot_y = row.centery
-        pulse = 1 + 0.15 * math.sin(self.elapsed * 3 + idx)
-        pygame.draw.circle(screen, (46, 204, 113) if friend else (110, 190, 230), (row.x + 22, dot_y), int(5 * pulse))
-        sub = t("social.hosting") if p.get("hosting") else (t("social.friend") if friend else "")
-        name_y = row.y + (8 if sub else 14)
-        screen.blit(pygame_ui.fit_text(name, row.w - 160, 20, (245, 246, 252)), (row.x + 38, name_y))
-        if sub:
-            screen.blit(pygame_ui.font(14).render(sub, True, (240, 170, 90) if p.get("hosting") else (150, 210, 170)),
-                        (row.x + 38, row.y + 29))
-        label, colors, enabled = self.action_for(p)
-        btn = self._button(row)
-        hover_t = self.hover.update(name, enabled and btn.collidepoint(mouse), dt)
-        pygame_ui.draw_button(screen, btn, label, colors[0], colors[1], hover_t, 16,
+        self.card_age += dt
+        rect = self._card_rect(self.card).move(0, int((1 - fx.ease_out_cubic(fx.clamp01(self.card_age / 0.18))) * 10))
+        friend = bool(player.get("friend"))
+        pygame.draw.rect(screen, (10, 12, 20), rect.move(3, 4), border_radius=12)
+        pygame_ui.draw_rounded_rect(screen, (28, 32, 50), rect, radius=12, border=2,
+                                    border_color=(46, 204, 113) if friend else (96, 120, 190))
+        screen.blit(pygame_ui.fit_text(player["name"], rect.w - 28, 20, (245, 246, 252)), (rect.x + 14, rect.y + 10))
+        status = t("social.hosting") if player.get("hosting") else (t("social.friend") if friend else t("social.status_stranger"))
+        screen.blit(pygame_ui.font(14).render(status, True, (255, 170, 90) if player.get("hosting") else (150, 210, 170)),
+                    (rect.x + 14, rect.y + 36))
+        label, colors, enabled = self.hub.action_for(player)
+        btn = self._card_button(rect)
+        pygame_ui.draw_button(screen, btn, label, colors[0], colors[1],
+                              self.hover.update("card-btn", enabled and btn.collidepoint(mouse), dt), 17,
                               (255, 255, 255) if enabled else (190, 194, 210))
-
-    def _draw_message(self, screen: pygame.Surface, rect: pygame.Rect, text: str, sub: str = "",
-                      bounce: bool = False) -> None:
-        cy = rect.centery - 30
-        if bounce:  # three bouncing potato-coloured dots
-            for i in range(3):
-                y = cy - 44 - abs(math.sin(self.elapsed * 4 - i * 0.6)) * 10
-                pygame.draw.circle(screen, (196, 150, 92), (rect.centerx - 24 + i * 24, int(y)), 7)
-        words, line, lines = text.split(), "", []
-        for word in words:  # wrap to the panel width
-            trial = f"{line} {word}".strip()
-            if pygame_ui.font(18).size(trial)[0] > rect.w - 50 and line:
-                lines.append(line)
-                line = word
-            else:
-                line = trial
-        lines.append(line)
-        for i, ln in enumerate(lines):
-            pygame_ui.blit_center(screen, pygame_ui.font(18).render(ln, True, (215, 220, 235)), (rect.centerx, cy + i * 24))
-        if sub:
-            pygame_ui.blit_center(screen, pygame_ui.font(15).render(sub, True, (140, 150, 180)),
-                                  (rect.centerx, cy + len(lines) * 24 + 4))

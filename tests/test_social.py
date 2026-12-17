@@ -113,17 +113,45 @@ class HubTests(unittest.TestCase):
         self.hub.advance(social.SLIDE_OUT + 0.01)
         self.assertEqual([x.text for x in self.hub.toasts], ["n3", "n4"])
 
-    def test_row_button_states(self):
-        panel = social.PlayersPanel(self.hub)
-        self.assertEqual(panel.action_for(player("a", True))[0], "Invite")
-        self.assertEqual(panel.action_for(player("a", incoming=True))[0], "Accept")
-        self.assertEqual(panel.action_for(player("a", requested=True))[0], "Requested")
-        self.assertEqual(panel.action_for(player("a"))[0], "Add friend")
-        self.hub.mark_invited("a")
-        label, _colors, enabled = panel.action_for(player("a", True))
+    def test_button_states(self):
+        hub = self.hub
+        self.assertEqual(hub.action_for(player("a", True))[0], "Invite")
+        self.assertEqual(hub.action_for(player("a", incoming=True))[0], "Accept")
+        self.assertEqual(hub.action_for(player("a", requested=True))[0], "Requested")
+        self.assertEqual(hub.action_for(player("a"))[0], "Add friend")
+        hub.mark_invited("a")
+        label, _colors, enabled = hub.action_for(player("a", True))
         self.assertEqual((label, enabled), ("Invited", False))
         self.now += social.INVITED_SECONDS + 1
-        self.assertTrue(panel.action_for(player("a", True))[2])
+        self.assertTrue(hub.action_for(player("a", True))[2])
+
+    def test_skins_are_uploaded_when_missing_and_fetched_when_new(self):
+        png = b"\x89PNG-own"
+        self.hub.own_png = png
+        spawned = []
+        with mock.patch.object(social.web, "spawn", lambda fn, *a: spawned.append((fn, a))):
+            self.hub.ingest(state([player("bob", skin="abc")]))  # no "me" entry: the server has none of ours
+            self.assertEqual([(fn.__name__, a) for fn, a in spawned][0][0], "upload_skin")
+            self.assertEqual([fn.__name__ for fn, _ in spawned], ["upload_skin", "_fetch_skin"])
+            spawned.clear()
+            self.hub.ingest(state([player("bob", skin="abc")]))  # not again within the retry time
+            self.assertEqual([fn.__name__ for fn, _ in spawned], [])  # still fetching bob
+            spawned.clear()
+            self.hub._skin_fetching.clear()
+            self.hub.skin_raw["bob"] = ("abc", b"x")
+            self.hub.ingest(state([player("bob", skin="abc")], ) | {"me": {"skin": friends_client.skin_hash(png)}})
+            self.assertEqual(spawned, [])  # up to date on both sides
+            self.hub.ingest(state([player("bob", skin="new")]) | {"me": {"skin": friends_client.skin_hash(png)}})
+            self.assertEqual([fn.__name__ for fn, _ in spawned], ["_fetch_skin"])
+            self.hub.ingest(state([]) | {"me": {"skin": friends_client.skin_hash(png)}})
+            self.assertNotIn("bob", self.hub.skin_raw)  # forgotten once they leave
+
+    def test_fetch_skin_stores_the_answer(self):
+        with mock.patch.object(friends_client, "player_skin", return_value=("h1", b"png")):
+            self.hub._skin_fetching.add("bob")
+            self.hub._fetch_skin("bob")
+        self.assertEqual(self.hub.skin_raw["bob"], ("h1", b"png"))
+        self.assertNotIn("bob", self.hub._skin_fetching)
 
 
 class DrawingTests(unittest.TestCase):
@@ -138,47 +166,111 @@ class DrawingTests(unittest.TestCase):
         self.hub.players = [player(f"p{i}", i % 2 == 0, hosting=i == 0) for i in range(12)]
         self.hub.ingest(state(self.hub.players, requests=[{"requester": "eve", "created_at": 1}]))
         self.hub.info("hello")
+        skin = pygame.Surface((40, 30), pygame.SRCALPHA)
+        skin.fill((200, 150, 90))
+        self.sky = social.PotatoSky(self.hub, skin, skin)
         self.signed_in = mock.patch.object(friends_client, "is_signed_in", return_value=True)
         self.signed_in.start()
         self.addCleanup(self.signed_in.stop)
+        self.screen = display.canvas()
+        self.size = self.screen.get_size()
 
-    def test_panel_and_toasts_draw(self):
-        screen = display.canvas()
-        panel = social.PlayersPanel(self.hub)
-        rect = pygame.Rect(400, 40, 380, 500)
-        for _ in range(3):
-            panel.draw(screen, 0.016, rect)
+    def frames(self, n=3):
+        for _ in range(n):
+            self.sky.draw(self.screen, 0.016)
+            self.sky.draw_top(self.screen, 0.016)
             self.hub.advance(0.016)
-            for view in self.hub.layout(screen.get_width()):
-                self.hub._draw_toast(screen, view, (0, 0))
-        panel.tab = "friends"
-        panel.draw(screen, 0.016, rect)
+            for view in self.hub.layout(self.size[0]):
+                self.hub._draw_toast(self.screen, view, (0, 0))
 
-    def test_panel_click_on_a_friend_hosts_and_invites_and_a_stranger_gets_a_request(self):
-        panel = social.PlayersPanel(self.hub)
-        rect = pygame.Rect(400, 40, 380, 500)
-        lst = panel._list(rect)
+    def click(self, pos, key=None):
+        if key is not None:
+            return self.sky.handle_event(pygame.event.Event(pygame.KEYDOWN, key=key, mod=0, unicode=""), self.size)
+        return self.sky.handle_event(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos), self.size)
 
-        def pos(idx):
-            return panel._button(pygame.Rect(lst.x, lst.y + idx * panel.ROW_H, lst.w, panel.ROW_H - 6)).center
+    def settle(self):
+        self.frames(80)  # past the drop-in
 
-        def click(p):
-            return pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=p)
+    def test_everyone_online_plus_you_float_in_the_sky(self):
+        self.frames()
+        self.assertEqual(sorted(f.name for f in self.sky.floaters), sorted([social.ME] + [p["name"] for p in self.hub.players]))
+        self.hub.players = self.hub.players[:3]
+        self.frames(3)
+        self.sky.draw(self.screen, 0.5)  # leaving potatoes shrink away, then are gone
+        self.assertEqual(len(self.sky.floaters), 1 + 3)
 
-        self.assertEqual(panel.handle_event(click(pos(0)), rect), (("host_invite", "p0"),))
+    def test_clicking_a_friend_opens_a_card_whose_button_hosts_and_invites(self):
+        self.settle()
+        x, y, _ = self.sky._pos["p0"]
+        self.assertEqual(self.click((x, y)), (None,))
+        self.assertEqual(self.sky.card, "p0")
+        self.frames(1)
+        button = self.sky._card_button(self.sky._card_rect("p0"))
+        self.assertEqual(self.click(button.center), (("host_invite", "p0"),))
+        self.assertIsNone(self.sky.card)
+
+    def test_card_button_for_a_stranger_sends_a_friend_request(self):
+        self.settle()
+        x, y, _ = self.sky._pos["p1"]
+        self.click((x, y))
+        self.frames(1)
+        button = self.sky._card_button(self.sky._card_rect("p1"))
         with mock.patch.object(social.web, "spawn"):
-            self.assertEqual(panel.handle_event(click(pos(1)), rect), (None,))
+            self.assertEqual(self.click(button.center), (None,))
         self.assertIn("p1", self.hub.requested)
+        self.assertFalse(self.hub.action_for(self.hub.player("p1"))[2])  # now "Requested"
 
-    def test_signed_out_panel_offers_sign_in(self):
-        self.signed_in.stop()
+    def test_potato_holds_still_while_its_card_is_open_and_escape_closes_it(self):
+        self.settle()
+        x, y, _ = self.sky._pos["p2"]
+        self.click((x, y))
+        before = next(f.x for f in self.sky.floaters if f.name == "p2")
+        self.frames(20)
+        self.assertEqual(next(f.x for f in self.sky.floaters if f.name == "p2"), before)
+        self.assertEqual(self.click(None, key=pygame.K_ESCAPE), (None,))
+        self.assertIsNone(self.sky.card)
+
+    def test_clicks_on_menu_buttons_and_empty_sky_are_not_taken(self):
+        self.settle()
+        x, y, _ = self.sky._pos["p0"]
+        self.sky.blocked = [pygame.Rect(x - 5, y - 5, 10, 10)]
+        self.assertIsNone(self.click((x, y)))
+        self.assertIsNone(self.sky.card)
+        self.sky.blocked = []
+        self.assertIsNone(self.click((1, self.size[1] - 3)))
+
+    def test_clicking_your_own_potato_just_hops(self):
+        self.settle()
+        x, y, _ = self.sky._pos[social.ME]
+        self.assertEqual(self.click((x, y)), (None,))
+        self.assertIsNone(self.sky.card)
+        self.assertGreater(next(f.hop for f in self.sky.floaters if f.me), 0)
+
+    def test_corner_icons_and_shortcuts(self):
+        icons = self.sky._icons(self.size[0])
+        self.assertEqual(self.click(icons["bell"].center), ("notifications",))
+        self.assertEqual(self.click(icons["pill"].center), ("players",))
+        self.assertEqual(self.click(None, key=pygame.K_n), ("notifications",))
+        self.assertEqual(self.click(None, key=pygame.K_o), ("players",))
+        self.frames(2)
         with mock.patch.object(friends_client, "is_signed_in", return_value=False):
-            panel = social.PlayersPanel(self.hub)
-            rect = pygame.Rect(400, 40, 380, 500)
-            panel.draw(display.canvas(), 0.016, rect)
-            event = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=panel._sign_in_rect(rect).center)
-            self.assertEqual(panel.handle_event(event, rect), ("sign_in",))
-        self.signed_in.start()
+            self.assertNotIn("pill", self.sky._icons(self.size[0]))
+            self.assertEqual(self.click(icons["bell"].center), ("sign_in",))
+            self.assertEqual(self.click(None, key=pygame.K_o), ("sign_in",))
+            self.frames(2)  # the signed-out corner draws too
+
+    def test_other_players_skins_are_used(self):
+        self.settle()
+        buf = pygame.Surface((20, 20), pygame.SRCALPHA)
+        buf.fill((10, 200, 30))
+        with mock.patch.object(social.mpview, "decode_skin", return_value=buf) as decode:
+            self.hub.skin_raw["p3"] = ("h", b"raw")
+            self.frames(2)
+        decode.assert_called_once()
+        broken = {"p4": ("h", b"raw")}
+        with mock.patch.object(social.mpview, "decode_skin", side_effect=ValueError):
+            self.hub.skin_raw.update(broken)
+            self.frames(2)  # a broken skin falls back to the default potato
 
     def test_toast_buttons_accept_request_and_join_invite(self):
         hub = self.hub
@@ -189,6 +281,7 @@ class DrawingTests(unittest.TestCase):
         for toast in hub.toasts:
             toast.age = 1.0
         views = {v.toast.kind: v for v in hub.layout(800)}
+        self.assertGreaterEqual(views["request"].rect.top, 60, "toasts stay clear of the corner icons")
 
         def click(r):
             return pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=r.center)
@@ -200,19 +293,29 @@ class DrawingTests(unittest.TestCase):
             views = {v.toast.kind: v for v in hub.layout(800)}
             self.assertEqual(hub.handle_event(click(views["invite"].primary), (800, 600)), (("invite_join", "s9"),))
 
-    def test_main_menu_overlay_shows_the_panel_in_the_default_window(self):
-        panel = social.PlayersPanel(self.hub)
-        w, _h = display.canvas().get_size()
-        self.assertGreaterEqual(w, 450 + 16 + 280 + 24, "the default window must be wide enough for the panel")
+    def test_main_menu_overlay_runs_with_scene_and_hud(self):
         buttons = [menus.button("a", ((1, 2, 3), (4, 5, 6)), lambda: "a"),
                    menus.button(lambda: "dyn", ((1, 2, 3), (4, 5, 6)), lambda: "b", badge=lambda: 3)]
-        drawn = []
-        real_draw = panel.draw
-        panel.draw = lambda *args: (drawn.append(args[2]), real_draw(*args))[1]  # type: ignore[method-assign]
         pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, mod=0, unicode=""))
-        res = asyncio.run(menus.run_overlay("T", [], buttons, side=panel, hud=self.hub))
+        res = asyncio.run(menus.run_overlay("T", [], buttons, scene=self.sky, hud=self.hub, panel=False))
         self.assertEqual(res, "a")
-        self.assertTrue(drawn and drawn[0].right <= w)
+        self.assertTrue(self.sky.blocked, "the scene is told where the buttons are")
+
+    def test_scene_shortcut_ends_the_menu(self):
+        pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_n, mod=0, unicode="n"))
+        res = asyncio.run(menus.run_overlay("T", [], [menus.button("a", ((1, 2, 3), (4, 5, 6)), lambda: "a")],
+                                            scene=self.sky, hud=self.hub))
+        self.assertEqual(res, "notifications")
+
+    def test_play_menu_offers_the_three_modes(self):
+        for key, expected in ((pygame.K_RETURN, "start"), (pygame.K_ESCAPE, None)):
+            pygame.event.clear()
+            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=key, mod=0, unicode=""))
+            self.assertEqual(asyncio.run(menus.play_menu(None)), expected)
+        pygame.event.clear()
+        for key in (pygame.K_DOWN, pygame.K_DOWN, pygame.K_RETURN):
+            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=key, mod=0, unicode=""))
+        self.assertEqual(asyncio.run(menus.play_menu(None)), "oil")
 
 
 @unittest.skipIf(TestClient is None, "fastapi/httpx not installed")
@@ -285,6 +388,33 @@ class ServerPresenceTests(unittest.TestCase):
         self.assertEqual((r.status_code, r.json()["session_id"]), (200, session["session_id"]))
         self.assertEqual(self.client.get("/lobby/state", headers=hb).json()["invites"], [])
         self.assertEqual(self.client.post("/invites/respond", json={"id": iid, "accept": True}, headers=hb).status_code, 404)
+
+    def test_skins_are_shared_between_online_players(self):
+        import base64
+        import struct
+        import zlib
+
+        def png(w, h):
+            def chunk(kind, body):
+                return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+            raw = b"".join(b"\x00" + b"\x00\x00\x00\xff" * w for _ in range(h))
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+        ha, hb = self.register("amy"), self.register("bob")
+        data = base64.b64encode(png(8, 8)).decode()
+        self.assertEqual(self.client.put("/me/skin", json={"data": "nope"}, headers=ha).status_code, 400)
+        self.assertEqual(self.client.put("/me/skin", json={"data": data}, headers=ha).status_code, 200)
+        self.client.get("/lobby/state", headers=ha)
+        state_b = self.client.get("/lobby/state", headers=hb).json()
+        short = state_b["players"][0]["skin"]
+        self.assertEqual((state_b["players"][0]["name"], len(short), state_b["me"]["skin"]), ("amy", 10, ""))
+        got = self.client.get("/players/amy/skin", headers=hb).json()
+        self.assertEqual((got["skin"], got["data"]), (short, data))
+        self.assertEqual(friends_client.skin_hash(base64.b64decode(data)), short)  # client and server agree
+        self.assertEqual(self.client.get("/players/bob/skin", headers=hb).status_code, 404)
+        self.client.post("/auth/logout", headers=ha)  # offline players have no skin on show
+        self.assertEqual(self.client.get("/players/amy/skin", headers=hb).status_code, 404)
 
     def test_declined_and_stale_invites(self):
         ha, hb = self.register("amy"), self.register("bob")

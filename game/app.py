@@ -66,11 +66,13 @@ class App:
         self.controls: Optional[controls.Controls] = None
         self.achievements: Optional[achievements.AchievementManager] = None
         self.potato: Optional[pygame.Surface] = None
+        self.default_potato: Optional[pygame.Surface] = None  # the bundled potato (players without a skin)
         self.sprites: Optional[render.SpriteCache] = None
         self.potato_png: Optional[bytes] = None            # our potato as a small PNG, sent to multiplayer lobbies
         self.remote_skins: Optional[mpview.RemoteSkins] = None  # other players' potatoes
         self.menu_bg: Optional[fx.AmbientBackground] = None
         self.social = social.Hub()  # who is online, popups, missed notifications
+        self.menu_scene: Optional[social.PotatoSky] = None
         self.powerup_types: list = []
         self.sounds: dict[str, Optional[pygame.mixer.Sound]] = {}
         self.mp_client: Optional[multiplayer.GameClient] = None
@@ -145,6 +147,7 @@ class App:
             default = pygame.transform.smoothscale(default, (sim.SPRITE_W, sim.SPRITE_H))
         except (pygame.error, FileNotFoundError):
             default = self.potato
+        self.default_potato = default
         self.remote_skins = mpview.RemoteSkins(render.SpriteCache(default))
 
     def _load_sounds(self) -> None:
@@ -348,24 +351,21 @@ class App:
             return picked if picked else None
 
         hub = self.social
+        hub.own_png = self.potato_png
+
+        async def open_play():
+            return await menus.play_menu(self, background)
+
+        if self.menu_scene is None:  # kept between visits so the potatoes don't all drop in again
+            self.menu_scene = social.PotatoSky(hub, self.potato, self.default_potato)
+        self.menu_scene.own, self.menu_scene.default = self.potato, self.default_potato  # skin may have changed
         buttons = [
-            menus.button(t("menu.start"), pygame_ui.BTN_GREEN, lambda: "start"),
-            menus.button(t("menu.daily"), pygame_ui.BTN_ORANGE, lambda: "daily"),
-            menus.button(t("menu.oil"), pygame_ui.BTN_ORANGE, lambda: "oil"),
+            menus.button(t("menu.play"), pygame_ui.BTN_GREEN, open_play),
             menus.button(t("menu.multiplayer"), pygame_ui.BTN_PURPLE, lambda: "multiplayer"),
-        ]
-        if friends_client.is_signed_in():
-            buttons.append(menus.button(lambda: t("menu.online", count=len(hub.players)), pygame_ui.BTN_BLUE,
-                                        lambda: "players"))
-            buttons.append(menus.button(t("menu.notifications"), pygame_ui.BTN_GOLD, lambda: "notifications",
-                                        badge=lambda: hub.missed_count))
-        else:
-            buttons.append(menus.button(t("menu.go_online"), pygame_ui.BTN_BLUE, lambda: "sign_in"))
-        buttons += [
-            menus.button(t("menu.achievements"), ((255, 215, 0), (218, 165, 32)), open_achievements),
-            menus.button(t("menu.settings"), pygame_ui.BTN_PURPLE, settings_action),
             menus.button(t("menu.scores"), pygame_ui.BTN_BLUE, open_scores),
             menus.button(t("menu.replays"), pygame_ui.BTN_ORANGE, open_replays),
+            menus.button(t("menu.achievements"), ((255, 215, 0), (218, 165, 32)), open_achievements),
+            menus.button(t("menu.settings"), pygame_ui.BTN_PURPLE, settings_action),
         ]
         if not web.IS_WEB:
             buttons.append(menus.button(t("menu.quit"), pygame_ui.BTN_RED, lambda: "exit"))
@@ -374,9 +374,9 @@ class App:
         _, right = menus.main_menu_footer(self)
         res = await menus.run_overlay(
             GAME_NAME, [], buttons, background=background, dim=30, wave_title=True,
-            on_esc=lambda: "exit", on_enter=lambda: "start", per_frame=poll_discord,
+            on_esc=lambda: "exit", on_enter=open_play, per_frame=poll_discord,
             footer_left=lambda: menus.main_menu_footer(self)[0], footer_right=right,
-            footer_center=lambda: self.server_warning, side=social.PlayersPanel(hub), hud=hub,
+            footer_center=lambda: self.server_warning, scene=self.menu_scene, hud=hub, panel=False,
         )
         if res == "sign_in":
             await menus.ensure_signed_in(self)

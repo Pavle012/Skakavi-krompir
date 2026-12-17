@@ -5,8 +5,12 @@ lobbies, but friends/chat need a signed-in account.  Signing in returns a
 session token that is sent with every authenticated request.
 """
 
+import base64
+import binascii
+import hashlib
 import json
 import os
+import urllib.parse
 from typing import Any, Optional
 
 from shared import dependencies, web
@@ -234,6 +238,27 @@ def lobby_state() -> Optional[dict]:
     status, data = _request("GET", "/lobby/state")
     if status == 200 and isinstance(data, dict):
         return {key: data.get(key) if isinstance(data.get(key), list) else [] for key in ("players", "requests", "invites")}
+    return None
+
+
+def skin_hash(png: bytes) -> str:
+    """The short id the server gives a potato skin (so we only upload and fetch what changed)."""
+    return hashlib.sha1(base64.b64encode(png)).hexdigest()[:10]
+
+
+def upload_skin(png: bytes) -> bool:
+    """Show our potato to the other online players."""
+    return _ok("PUT", "/me/skin", {"data": base64.b64encode(png).decode("ascii")})
+
+
+def player_skin(name: str) -> Optional[tuple[str, bytes]]:
+    """``(hash, PNG bytes)`` of an online player's potato, or ``None``."""
+    status, data = _request("GET", f"/players/{urllib.parse.quote(name, safe='')}/skin")
+    if status == 200 and isinstance(data, dict) and isinstance(data.get("data"), str):
+        try:
+            return str(data.get("skin", "")), base64.b64decode(data["data"], validate=True)
+        except (ValueError, binascii.Error):
+            return None
     return None
 
 

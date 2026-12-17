@@ -182,12 +182,9 @@ STRINGS = {
     "oil.hit_surge": "The oil surges!",
 
     # online players, popups, notifications
-    "menu.online": "Online players ({count})", "menu.go_online": "Go online", "menu.notifications": "Notifications",
     "menu.daily_in": "Daily resets in {time}", "lobby.invite": "Invite friends",
-    "social.online_title": "Online now", "social.tab_all": "All ({n})", "social.tab_friends": "Friends ({n})",
     "social.alone": "Nobody else is online right now.", "social.alone2": "Players will pop up here.",
-    "social.no_friends_online": "None of your friends are online.", "social.connecting": "Looking for players...",
-    "social.sign_in_prompt": "Sign in to see who is online, add friends and invite them to a game.",
+    "social.no_friends_online": "None of your friends are online.",
     "social.sign_in": "Sign in", "social.add": "Add friend", "social.invite": "Invite", "social.invited": "Invited",
     "social.requested": "Requested", "social.accept": "Accept", "social.deny": "Deny", "social.join": "Join",
     "social.decline": "Decline", "social.hosting": "Hosting a game", "social.friend": "Friend",
@@ -202,4 +199,6 @@ STRINGS = {
     "social.notifications_title": "Notifications", "social.none_missed": "Nothing missed. You're all caught up!",
     "social.col_kind": "What", "social.col_from": "From", "social.kind_request": "Friend request",
     "social.kind_invite": "Game invite",
+    "menu.play": "Play", "menu.classic": "Classic", "social.you": "You", "social.online_count": "{n} online",
+    "social.tip_notifications": "Notifications (N)", "social.tip_players": "Online players (O)",
 }

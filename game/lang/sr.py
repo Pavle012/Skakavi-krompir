@@ -170,12 +170,9 @@ STRINGS = {
     "oil.hit_surge": "Ulje nadire!",
 
     # online players, popups, notifications
-    "menu.online": "Igrači na mreži ({count})", "menu.go_online": "Idi na mrežu", "menu.notifications": "Obaveštenja",
     "menu.daily_in": "Dnevni izazov se menja za {time}", "lobby.invite": "Pozovi prijatelje",
-    "social.online_title": "Trenutno na mreži", "social.tab_all": "Svi ({n})", "social.tab_friends": "Prijatelji ({n})",
     "social.alone": "Trenutno nema drugih igrača na mreži.", "social.alone2": "Igrači će se pojaviti ovde.",
-    "social.no_friends_online": "Nijedan prijatelj nije na mreži.", "social.connecting": "Tražim igrače...",
-    "social.sign_in_prompt": "Prijavi se da vidiš ko je na mreži, dodaš prijatelje i pozoveš ih u igru.",
+    "social.no_friends_online": "Nijedan prijatelj nije na mreži.",
     "social.sign_in": "Prijavi se", "social.add": "Dodaj", "social.invite": "Pozovi", "social.invited": "Pozvan",
     "social.requested": "Poslato", "social.accept": "Prihvati", "social.deny": "Odbij", "social.join": "Pridruži se",
     "social.decline": "Odbij", "social.hosting": "Vodi igru", "social.friend": "Prijatelj",
@@ -190,4 +187,6 @@ STRINGS = {
     "social.notifications_title": "Obaveštenja", "social.none_missed": "Ništa nije propušteno!",
     "social.col_kind": "Šta", "social.col_from": "Od", "social.kind_request": "Zahtev za prijateljstvo",
     "social.kind_invite": "Poziv u igru",
+    "menu.play": "Igraj", "menu.classic": "Klasik", "social.you": "Ti", "social.online_count": "{n} na mreži",
+    "social.tip_notifications": "Obaveštenja (N)", "social.tip_players": "Igrači na mreži (O)",
 }

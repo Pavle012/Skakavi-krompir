@@ -291,12 +291,14 @@ class AuthRequest(BaseModel):
 PRESENCE_TTL = 20
 INVITE_TTL = 600
 presence: dict[str, float] = {}
+user_skins: dict[str, tuple[str, str]] = {}  # online player -> (short hash, base64 PNG) of their potato
 
 
 def online_users() -> list[str]:
     cutoff = time.time() - PRESENCE_TTL
     for name in [n for n, seen in presence.items() if seen < cutoff]:
         presence.pop(name, None)
+        user_skins.pop(name, None)
     return sorted(presence, key=str.lower)
 
 
@@ -347,6 +349,7 @@ def auth_logout(authorization: Optional[str] = Header(default=None)):
     gone = user_from_header(authorization)
     if gone:
         presence.pop(gone, None)
+        user_skins.pop(gone, None)
     if authorization and authorization.lower().startswith("bearer "):
         with db() as conn:
             conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(authorization[7:].strip()),))
@@ -739,14 +742,38 @@ def lobby_state(user: str = Depends(current_user)):
             "SELECT target FROM friend_requests WHERE requester = ? AND status = 'pending'", (user,))}
         hosting = {r[0] for r in conn.execute("SELECT owner FROM hosts WHERE session_id IS NOT NULL")}
     players = [{"name": name, "friend": name in friends, "hosting": name in hosting,
-                "incoming": name in incoming, "requested": name in outgoing}
+                "incoming": name in incoming, "requested": name in outgoing,
+                "skin": user_skins.get(name, ("", ""))[0]}
                for name in online_users() if name != user]
     players.sort(key=lambda p: (not p["friend"], not p["incoming"], str(p["name"]).lower()))
     with db() as conn:
         requests = [{"requester": r[0], "message": r[1], "created_at": r[2]} for r in conn.execute(
             "SELECT requester, message, created_at FROM friend_requests "
             "WHERE target = ? AND status = 'pending' ORDER BY created_at DESC", (user,))]
-    return {"players": players, "requests": requests, "invites": _pending_invites(user)}
+    return {"players": players, "requests": requests, "invites": _pending_invites(user),
+            "me": {"skin": user_skins.get(user, ("", ""))[0]}}
+
+
+class SkinIn(BaseModel):
+    data: str
+
+
+@app.put("/me/skin")
+def put_skin(body: SkinIn, user: str = Depends(current_user)):
+    """Our potato, shown to everybody who is online (a tiny PNG, only relayed, never decoded here)."""
+    if not _valid_skin(body.data):
+        raise HTTPException(status_code=400, detail="Invalid skin")
+    short = hashlib.sha1(body.data.encode("ascii")).hexdigest()[:10]
+    user_skins[user] = (short, body.data)
+    return {"skin": short}
+
+
+@app.get("/players/{name}/skin")
+def get_skin(name: str, user: str = Depends(current_user)):
+    entry = user_skins.get(name)
+    if entry is None or name not in presence:
+        raise HTTPException(status_code=404, detail="No skin")
+    return {"skin": entry[0], "data": entry[1]}
 
 
 @app.post("/invites")

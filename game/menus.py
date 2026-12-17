@@ -12,7 +12,7 @@ import pygame
 
 from game import cloud, display, fx, pygame_ui, social
 from game.i18n import t
-from game.pygame_ui import BTN_BLUE, BTN_GOLD, BTN_GREEN, BTN_PURPLE, BTN_RED
+from game.pygame_ui import BTN_BLUE, BTN_GOLD, BTN_GREEN, BTN_ORANGE, BTN_PURPLE, BTN_RED
 from shared import friends_client, multiplayer, web
 from shared.version import __version__
 
@@ -39,7 +39,7 @@ async def run_overlay(*args, **kwargs):
 async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=None, on_enter=None,
                 per_frame: Optional[Callable] = None, background: Optional[Callable] = None,
                 dim: int = 150, wave_title: bool = False, footer_left: "str | Callable" = "", footer_right: str = "",
-                footer_center: "str | Callable" = "", default_focus: int = 0, side=None, hud=None):
+                footer_center: "str | Callable" = "", default_focus: int = 0, scene=None, hud=None, panel: bool = True):
     """Blocking menu. Returns the first truthy value produced by a button/callback.
 
     Keyboard: Up/Down (or Left/Right, Tab, Home/End) move the highlighted button, Enter activates it, Escape
@@ -47,9 +47,10 @@ async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_
 
     ``info_lines`` may be a list or a callable returning a list (re-evaluated every frame).
     ``background(screen, dt)`` draws behind the menu (default: a frozen copy of the screen).
-    ``side`` is a panel shown beside the menu when the window is wide enough (``.width``, ``.draw(screen, dt, rect)``,
-    ``.handle_event(event, rect)``); ``hud`` draws on top of everything, e.g. popups (``.draw(screen, dt)``,
-    ``.handle_event(event, size)``). Their ``handle_event`` returns ``None`` (not handled) or ``(result,)``.
+    ``scene`` is drawn between the background and the buttons and may add things on top of them (``.draw(screen, dt)``,
+    ``.draw_top(screen, dt)``, ``.blocked`` = the button rects, set every frame); ``hud`` draws on top of everything,
+    e.g. popups (``.draw(screen, dt)``). Both have ``.handle_event(event, size)`` returning ``None`` (not handled)
+    or ``(result,)``. ``panel=False`` leaves out the dark box behind the buttons so the background shows.
     """
     screen = pygame_ui.get_screen()
     if background is None:
@@ -87,16 +88,14 @@ async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_
         box_h = min(h - 20, header + info_h + n * step + 20)
         box = pygame.Rect(0, 0, 450, box_h)
         box.center = (w // 2, h // 2)
-        side_rect = None
-        if side is not None and w >= 450 + 16 + 280 + 24:  # fits the default 800 px window
-            side_w = min(side.width, w - 450 - 16 - 24)
-            box.x = (w - (450 + 16 + side_w)) // 2
-            side_rect = pygame.Rect(box.right + 16, box.y, side_w, box.h)
 
         background(screen, dt)
         if dim:
             pygame_ui.dim_overlay(screen, dim)
-        pygame_ui.draw_rounded_rect(screen, (30, 30, 40), box, radius=20, border=2, border_color=WHITE)
+        if scene is not None:
+            scene.draw(screen, dt)
+        if panel:
+            pygame_ui.draw_rounded_rect(screen, (30, 30, 40), box, radius=20, border=2, border_color=WHITE)
 
         title_y = box.top + 58
         if wave_title:
@@ -146,8 +145,9 @@ async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_
             y += step
         last_rects = rects
 
-        if side_rect is not None:
-            side.draw(screen, dt, side_rect)
+        if scene is not None:
+            scene.blocked = rects
+            scene.draw_top(screen, dt)
         left_text = footer_left() if callable(footer_left) else footer_left
         if left_text:
             screen.blit(pygame_ui.font(16).render(left_text, True, (230, 240, 255)), (10, h - 26))
@@ -170,8 +170,8 @@ async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_
             if event.type == pygame.QUIT:
                 return "exit"
             handled = hud.handle_event(event, (w, h)) if hud is not None else None
-            if handled is None and side_rect is not None:
-                handled = side.handle_event(event, side_rect)
+            if handled is None and scene is not None:
+                handled = scene.handle_event(event, (w, h))
             if handled is not None:
                 if handled[0]:
                     return handled[0]
@@ -478,6 +478,18 @@ async def show_players(client: multiplayer.GameClient) -> None:
         if not roster[row_idx]["is_you"]:
             client.admin_kick(roster[row_idx]["id"])
             await asyncio.sleep(0.25)  # let the server's next state update drop them from the list
+
+
+async def play_menu(app, background: Optional[Callable] = None) -> Optional[str]:
+    """Pick what to play: returns ``"start"`` (classic), ``"daily"``, ``"oil"``, or ``None`` for back."""
+    res = await run_overlay(
+        t("menu.play"), lambda: [daily_reset_text()],
+        [button(t("menu.classic"), BTN_GREEN, lambda: "start"),
+         button(t("menu.daily"), BTN_ORANGE, lambda: "daily"),
+         button(t("menu.oil"), BTN_ORANGE, lambda: "oil"),
+         button(t("common.back"), BTN_RED, lambda: "back")],
+        background=background, dim=30 if background else 150, on_esc=lambda: "back", on_enter=lambda: "start")
+    return None if res in (None, "back") else res
 
 
 async def show_invite_friends(app) -> None:

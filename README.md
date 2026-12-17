@@ -54,7 +54,7 @@ Options: `--data-dir PATH` keeps settings, scores and replays in a custom folder
 - **Languages**: English and Serbian (Latin).
 - **Difficulty presets** now change the real gap size, spacing, gravity and speed ramp; pipe gaps vary more,
   with occasional big swings.
-- **Online players on the main menu**: signed-in players see who is online next to the menu, with a button per player (add friend, accept, or invite to a game; inviting opens a lobby right away if you are not hosting). Popups announce game invites, friend requests and friends coming online; anything ignored waits under *Notifications* with accept/deny buttons. A calm animated sky replaces the old gameplay preview.
+- **Redesigned main menu**: a single *Play* button opens Classic / Daily Challenge / Rising Oil. Everyone who is online floats around the sky as their own potato (their custom skin, and yours too); click one for a card with *Add friend*, *Accept* or *Invite* (inviting a friend opens a lobby right away and sends the invite). A corner bell shows missed friend requests and game invites with accept/deny buttons, and popups announce invites, friend requests and friends coming online. Keyboard: `O` online players, `N` notifications.
 - **Accounts**: optional online accounts (hashed passwords, session tokens) are needed for friends and chat.
   Guests can still play, post verified scores and host or join lobbies.
 - Removed: modding API, Zen mode, custom physics settings, the Kivy/Android port (see git tag `kivy-archive`), Flatpak packaging.
