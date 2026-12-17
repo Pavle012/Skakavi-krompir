@@ -716,7 +716,7 @@ def daily_reset_text() -> str:
 
 def main_menu_footer(app) -> tuple[str, str]:
     left = f"v{__version__}  •  {daily_reset_text()}"
-    right = app.name + (" ✓" if friends_client.is_signed_in() else "")
+    right = app.name + (" (Online)" if friends_client.is_signed_in() else "")
     return left, right
 
 
