@@ -172,6 +172,9 @@ def init_db() -> None:
                 conn.execute("UPDATE accounts SET password = ? WHERE username = ?",
                              (hash_password(str(stored)), username))
         conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now(),))
+        conn.execute("""CREATE TABLE IF NOT EXISTS game_invites (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, target TEXT, session_id TEXT,
+            status TEXT, created_at INTEGER, UNIQUE(sender, target))""")
         conn.execute("""CREATE TABLE IF NOT EXISTS user_files (
             username TEXT, path TEXT, data BLOB, updated INTEGER, PRIMARY KEY (username, path))""")
 
@@ -284,6 +287,19 @@ class AuthRequest(BaseModel):
     password: str = Field(max_length=128)
 
 
+# Who is online: signed-in players that polled /lobby/state within PRESENCE_TTL seconds (in memory only).
+PRESENCE_TTL = 20
+INVITE_TTL = 600
+presence: dict[str, float] = {}
+
+
+def online_users() -> list[str]:
+    cutoff = time.time() - PRESENCE_TTL
+    for name in [n for n, seen in presence.items() if seen < cutoff]:
+        presence.pop(name, None)
+    return sorted(presence, key=str.lower)
+
+
 def _notify_friends_online(username: str) -> None:
     for friend in friends_of(username):
         add_notification(friend, "friend_online", f"{username} is online")
@@ -328,6 +344,9 @@ def auth_me(user: str = Depends(current_user)):
 
 @app.post("/auth/logout")
 def auth_logout(authorization: Optional[str] = Header(default=None)):
+    gone = user_from_header(authorization)
+    if gone:
+        presence.pop(gone, None)
     if authorization and authorization.lower().startswith("bearer "):
         with db() as conn:
             conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(authorization[7:].strip()),))
@@ -672,6 +691,94 @@ def list_friend_hosts(user: str = Depends(current_user)):
     if not friends:
         return []
     return _host_rows(f"WHERE owner IN ({','.join('?' * len(friends))})", tuple(friends))
+
+
+# ---------------------------------------------------------------------------
+# Online players and game invites
+# ---------------------------------------------------------------------------
+class InviteIn(BaseModel):
+    target: str
+
+
+class InviteResponse(BaseModel):
+    id: int
+    accept: bool
+
+
+def _live_session_of(owner: str) -> Optional[str]:
+    """The id of ``owner``'s open lobby, if they are hosting one right now."""
+    with db() as conn:
+        row = conn.execute("SELECT session_id FROM hosts WHERE owner = ?", (owner,)).fetchone()
+    session = multiplayer_sessions.get(row[0]) if row and row[0] else None
+    return session.session_id if session is not None and session.running else None
+
+
+def _pending_invites(user: str) -> list[dict]:
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT id, sender, session_id, created_at FROM game_invites "
+            "WHERE target = ? AND status = 'pending' AND created_at > ? ORDER BY created_at DESC",
+            (user, now() - INVITE_TTL)).fetchall()
+    live = []
+    for invite_id, sender, session_id, created in rows:
+        session = multiplayer_sessions.get(session_id)
+        if session is not None and session.running:
+            live.append({"id": invite_id, "sender": sender, "session_id": session_id, "created_at": created})
+    return live
+
+
+@app.get("/lobby/state")
+def lobby_state(user: str = Depends(current_user)):
+    """Heartbeat + everything the main menu shows: who is online, pending friend requests and game invites."""
+    presence[user] = time.time()
+    friends = set(friends_of(user))
+    with db() as conn:
+        incoming = {r[0] for r in conn.execute(
+            "SELECT requester FROM friend_requests WHERE target = ? AND status = 'pending'", (user,))}
+        outgoing = {r[0] for r in conn.execute(
+            "SELECT target FROM friend_requests WHERE requester = ? AND status = 'pending'", (user,))}
+        hosting = {r[0] for r in conn.execute("SELECT owner FROM hosts WHERE session_id IS NOT NULL")}
+    players = [{"name": name, "friend": name in friends, "hosting": name in hosting,
+                "incoming": name in incoming, "requested": name in outgoing}
+               for name in online_users() if name != user]
+    players.sort(key=lambda p: (not p["friend"], not p["incoming"], str(p["name"]).lower()))
+    with db() as conn:
+        requests = [{"requester": r[0], "message": r[1], "created_at": r[2]} for r in conn.execute(
+            "SELECT requester, message, created_at FROM friend_requests "
+            "WHERE target = ? AND status = 'pending' ORDER BY created_at DESC", (user,))]
+    return {"players": players, "requests": requests, "invites": _pending_invites(user)}
+
+
+@app.post("/invites")
+def send_invite(body: InviteIn, user: str = Depends(current_user)):
+    target = body.target.strip()
+    if not are_friends(user, target):
+        raise HTTPException(status_code=403, detail="You can only invite friends")
+    session_id = _live_session_of(user)
+    if session_id is None:
+        raise HTTPException(status_code=409, detail="You are not hosting a game")
+    with db() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO game_invites (sender, target, session_id, status, created_at) "
+            "VALUES (?, ?, ?, 'pending', ?)", (user, target, session_id, now()))
+    return {"status": "sent"}
+
+
+@app.post("/invites/respond")
+def respond_invite(body: InviteResponse, user: str = Depends(current_user)):
+    with db() as conn:
+        row = conn.execute("SELECT session_id, status FROM game_invites WHERE id = ? AND target = ?",
+                           (body.id, user)).fetchone()
+        if not row or row[1] != "pending":
+            raise HTTPException(status_code=404, detail="Invite not found")
+        conn.execute("UPDATE game_invites SET status = ? WHERE id = ?",
+                     ("accepted" if body.accept else "declined", body.id))
+    if not body.accept:
+        return {"status": "declined"}
+    session = multiplayer_sessions.get(row[0])
+    if session is None or not session.running:
+        raise HTTPException(status_code=410, detail="That game has ended")
+    return {"status": "accepted", "session_id": row[0]}
 
 
 # ---------------------------------------------------------------------------

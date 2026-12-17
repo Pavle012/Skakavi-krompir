@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import threading
+import datetime
+import math
 from collections.abc import Callable
 from typing import Optional
 
 import pygame
 
-from game import cloud, display, fx, pygame_ui
+from game import cloud, display, fx, pygame_ui, social
 from game.i18n import t
 from game.pygame_ui import BTN_BLUE, BTN_GOLD, BTN_GREEN, BTN_PURPLE, BTN_RED
 from shared import friends_client, multiplayer, web
@@ -18,9 +19,12 @@ from shared.version import __version__
 WHITE = (255, 255, 255)
 
 
-def button(label: str, colors, action):
-    """Button definition tuple used by :func:`run_overlay`."""
-    return (label, colors[0], colors[1], action)
+def button(label: "str | Callable[[], str]", colors, action, badge: Optional[Callable[[], int]] = None):
+    """Button definition tuple used by :func:`run_overlay`.
+
+    ``label`` may be a function (re-evaluated every frame); ``badge`` returns a count drawn as a red bubble.
+    """
+    return (label, colors[0], colors[1], action) + ((badge,) if badge else ())
 
 
 # ---------------------------------------------------------------------------
@@ -34,8 +38,8 @@ async def run_overlay(*args, **kwargs):
 
 async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_esc=None, on_enter=None,
                 per_frame: Optional[Callable] = None, background: Optional[Callable] = None,
-                dim: int = 150, wave_title: bool = False, footer_left: str = "", footer_right: str = "",
-                footer_center: "str | Callable" = "", default_focus: int = 0):
+                dim: int = 150, wave_title: bool = False, footer_left: "str | Callable" = "", footer_right: str = "",
+                footer_center: "str | Callable" = "", default_focus: int = 0, side=None, hud=None):
     """Blocking menu. Returns the first truthy value produced by a button/callback.
 
     Keyboard: Up/Down (or Left/Right, Tab, Home/End) move the highlighted button, Enter activates it, Escape
@@ -43,6 +47,9 @@ async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_
 
     ``info_lines`` may be a list or a callable returning a list (re-evaluated every frame).
     ``background(screen, dt)`` draws behind the menu (default: a frozen copy of the screen).
+    ``side`` is a panel shown beside the menu when the window is wide enough (``.width``, ``.draw(screen, dt, rect)``,
+    ``.handle_event(event, rect)``); ``hud`` draws on top of everything, e.g. popups (``.draw(screen, dt)``,
+    ``.handle_event(event, size)``). Their ``handle_event`` returns ``None`` (not handled) or ``(result,)``.
     """
     screen = pygame_ui.get_screen()
     if background is None:
@@ -80,6 +87,11 @@ async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_
         box_h = min(h - 20, header + info_h + n * step + 20)
         box = pygame.Rect(0, 0, 450, box_h)
         box.center = (w // 2, h // 2)
+        side_rect = None
+        if side is not None and w >= 450 + 16 + 280 + 24:  # fits the default 800 px window
+            side_w = min(side.width, w - 450 - 16 - 24)
+            box.x = (w - (450 + 16 + side_w)) // 2
+            side_rect = pygame.Rect(box.right + 16, box.y, side_w, box.h)
 
         background(screen, dt)
         if dim:
@@ -88,13 +100,13 @@ async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_
 
         title_y = box.top + 58
         if wave_title:
-            fx.draw_wave_title(screen, title, (w // 2, title_y), 40, title_color, t=elapsed)
+            fx.draw_wave_title(screen, title, (box.centerx, title_y), 40, title_color, t=elapsed)
         elif title:
-            pygame_ui.blit_center(screen, pygame_ui.fit_text(title, box.w - 30, 60, title_color), (w // 2, title_y))
+            pygame_ui.blit_center(screen, pygame_ui.fit_text(title, box.w - 30, 60, title_color), (box.centerx, title_y))
 
         y = box.top + header
         for line in lines:
-            pygame_ui.blit_center(screen, pygame_ui.fit_text(line, box.w - 30, 30), (w // 2, y))
+            pygame_ui.blit_center(screen, pygame_ui.fit_text(line, box.w - 30, 30), (box.centerx, y))
             y += 36
         if lines:
             y += 10
@@ -106,10 +118,13 @@ async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_
                 if r.collidepoint(mouse):
                     focus = i
         rects = []
-        for i, (label, color, hover_color, _action) in enumerate(button_defs):
+        for i, bdef in enumerate(button_defs):
+            label, color, hover_color = bdef[0], bdef[1], bdef[2]
+            if callable(label):
+                label = label()
             off_x, alpha = fx.staggered_slide(i, elapsed)
             rect = pygame.Rect(0, 0, 320, btn_h)
-            rect.midtop = (w // 2 + off_x, y)
+            rect.midtop = (box.centerx + off_x, y)
             rects.append(rect)
             hov = hover.update(i, i == focus, dt)
             if alpha < 1:
@@ -121,11 +136,21 @@ async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_
                 pygame_ui.draw_button(screen, rect, label, color, hover_color, hov, 24)
                 if i == focus:
                     pygame_ui.draw_focus(screen, rect, radius=12, markers=True)
+                count = bdef[4]() if len(bdef) > 4 else 0
+                if count:  # red bubble that pulses while something waits
+                    pulse = 1 + 0.12 * math.sin(elapsed * 6)
+                    bub = pygame_ui.font(int(16 * pulse)).render(str(min(count, 99)), True, WHITE)
+                    brect = bub.get_rect(center=(rect.right - 6, rect.top + 4)).inflate(12, 6)
+                    pygame_ui.draw_rounded_rect(screen, (231, 60, 60), brect, radius=brect.h // 2, border=2, border_color=WHITE)
+                    screen.blit(bub, bub.get_rect(center=brect.center))
             y += step
         last_rects = rects
 
-        if footer_left:
-            screen.blit(pygame_ui.font(16).render(footer_left, True, (230, 240, 255)), (10, h - 26))
+        if side_rect is not None:
+            side.draw(screen, dt, side_rect)
+        left_text = footer_left() if callable(footer_left) else footer_left
+        if left_text:
+            screen.blit(pygame_ui.font(16).render(left_text, True, (230, 240, 255)), (10, h - 26))
         if footer_right:
             surf = pygame_ui.font(16).render(footer_right, True, (230, 240, 255))
             screen.blit(surf, (w - surf.get_width() - 10, h - 26))
@@ -134,6 +159,8 @@ async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_
             surf = pygame_ui.font(16).render(center_text, True, (255, 190, 170))
             screen.blit(surf, surf.get_rect(midbottom=(w // 2, h - 8)))
 
+        if hud is not None:
+            hud.draw(screen, dt)
         popin.apply(screen)
         display.present()
         clock.tick(display.FPS)
@@ -142,6 +169,13 @@ async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_
         for event in display.events():
             if event.type == pygame.QUIT:
                 return "exit"
+            handled = hud.handle_event(event, (w, h)) if hud is not None else None
+            if handled is None and side_rect is not None:
+                handled = side.handle_event(event, side_rect)
+            if handled is not None:
+                if handled[0]:
+                    return handled[0]
+                continue
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE and on_esc:
                     res = await web.call(on_esc())
@@ -221,36 +255,7 @@ async def sync_cloud(app) -> None:
     app.load_profile()
 
 
-class _Poller:
-    """Calls ``fn`` every ``interval`` seconds on a background thread."""
-
-    def __init__(self, fn, interval: float):
-        self.fn, self.interval = fn, interval
-        self.value = []
-        self._stop = threading.Event()
-        if web.IS_WEB:
-            self._task = asyncio.create_task(self._run_async())
-        else:
-            threading.Thread(target=self._run, daemon=True).start()
-
-    async def _run_async(self):
-        while not self._stop.is_set():
-            try:
-                self.value = self.fn()
-            except Exception:
-                pass
-            await asyncio.sleep(self.interval)
-
-    def _run(self):
-        while not self._stop.is_set():
-            try:
-                self.value = self.fn()
-            except Exception:
-                pass
-            self._stop.wait(self.interval)
-
-    def stop(self):
-        self._stop.set()
+_Poller = social.Poller
 
 
 # ---------------------------------------------------------------------------
@@ -475,6 +480,115 @@ async def show_players(client: multiplayer.GameClient) -> None:
             await asyncio.sleep(0.25)  # let the server's next state update drop them from the list
 
 
+async def show_invite_friends(app) -> None:
+    """Friends who are online, each with an Invite button for the lobby we are hosting."""
+    hub = app.social
+    while True:
+        hub.tick()
+        friends = hub.friends_online()
+        if not friends:
+            await message(t("lobby.invite"), [t("social.no_friends_online")])
+            return
+        rows = [(p["name"], t("social.invited") if hub.recently_invited(p["name"]) else "") for p in friends]
+        sel = await pygame_ui.draw_scrollable_list(
+            t("lobby.invite"), rows, [(t("friends.col_friend"), 0.6), (t("mp.col_state"), 0.4)],
+            action_buttons_per_row=[{"label": t("social.invite"), "color": (52, 152, 219), "hover": (41, 128, 185),
+                                     "value": "invite"}], close_label=t("common.back"))
+        if not sel or sel[0] == "footer":
+            return
+        name = friends[sel[0]]["name"]
+        if friends_client.send_game_invite(name):
+            hub.mark_invited(name)
+            hub.info(t("social.toast_invite_sent", name=name))
+        else:
+            hub.info(t("social.toast_invite_failed", name=name))
+
+
+async def show_online_players(app) -> Optional[tuple]:
+    """Keyboard-friendly twin of the main menu panel. Returns ``("host_invite", name)`` to host and invite."""
+    if not await ensure_signed_in(app):
+        return None
+    hub = app.social
+    while True:
+        hub.tick()
+        players = hub.players
+        if not players:
+            await message(t("social.players_title"), [t("social.alone"), t("social.alone2")])
+            return None
+        rows = [(p["name"], t("social.status_friend") if p.get("friend") else t("social.status_stranger")) for p in players]
+        sel = await pygame_ui.draw_scrollable_list(
+            t("social.players_title"), rows, [(t("mp.col_player"), 0.6), (t("mp.col_state"), 0.4)],
+            action_buttons_per_row=[
+                {"label": t("social.add"), "color": (155, 89, 182), "hover": (142, 68, 173), "value": "add"},
+                {"label": t("social.invite"), "color": (52, 152, 219), "hover": (41, 128, 185), "value": "invite"}],
+            close_label=t("common.back"))
+        if not sel or sel[0] == "footer":
+            return None
+        player, action = players[sel[0]], sel[1]
+        name = player["name"]
+        if action == "add":
+            if player.get("friend"):
+                await message(t("friends.request_title"), [t("social.already_friends", name=name)])
+            elif player.get("incoming"):
+                hub.answer_request(name, True)
+            elif name in hub.requested or player.get("requested"):
+                await message(t("friends.request_title"), [t("social.requested")])
+            else:
+                hub.send_friend_request(name)
+        elif player.get("friend"):
+            return ("host_invite", name)
+        else:
+            await message(t("social.invite"), [t("social.only_friends", name=name)])
+
+
+async def show_notifications(app) -> Optional[tuple]:
+    """Every friend request and game invite nobody answered yet, with accept/deny buttons."""
+    hub = app.social
+    while True:
+        hub.tick()
+        items = hub.missed()
+        if not items:
+            await message(t("social.notifications_title"), [t("social.none_missed")])
+            return None
+        rows = [(t("social.kind_invite") if i["kind"] == "invite" else t("social.kind_request"), i["name"]) for i in items]
+        sel = await pygame_ui.draw_scrollable_list(
+            t("social.notifications_title"), rows, [(t("social.col_kind"), 0.5), (t("social.col_from"), 0.5)],
+            action_buttons_per_row=[
+                {"label": t("social.accept"), "color": (46, 204, 113), "hover": (39, 174, 96), "value": "accept"},
+                {"label": t("social.deny"), "color": (231, 76, 60), "hover": (192, 57, 43), "value": "deny"}],
+            close_label=t("common.back"))
+        if not sel or sel[0] == "footer":
+            return None
+        item, accept = items[sel[0]], sel[1] == "accept"
+        if item["kind"] == "request":
+            hub.answer_request(item["name"], accept)
+        elif accept:
+            session_id = hub.accept_invite(item["id"])
+            if session_id:
+                return ("invite_join", session_id)
+            await message(t("social.kind_invite"), [t("social.toast_game_ended")], error=True)
+        else:
+            hub.decline_invite(item["id"])
+
+
+async def host_and_invite(app, name: str) -> Optional[str]:
+    """Open a lobby right away, invite ``name`` and wait in it. Returns ``"start"`` when a game begins."""
+    host = multiplayer.SessionHost(app.name)
+    if not host.start(owner=app.name, host_name=f"{app.name}'s host"):
+        await message(t("mp.title"), [t("mp.host_failed")], error=True)
+        return None
+    app.mp_host = host
+    if friends_client.send_game_invite(name):
+        app.social.mark_invited(name)
+        app.social.info(t("social.toast_invite_sent", name=name))
+    else:
+        await message(t("mp.title"), [t("social.toast_invite_failed", name=name)], error=True)
+    if await _join(app, host.session_id, host.admin_key) == "start":
+        return "start"
+    app.leave_multiplayer()
+    return None
+
+
 async def show_lobby_screen(app, client: multiplayer.GameClient, is_admin: bool):
     def on_start():
         if is_admin:
@@ -487,7 +601,11 @@ async def show_lobby_screen(app, client: multiplayer.GameClient, is_admin: bool)
         app.leave_multiplayer()
         return "back"
 
+    async def on_invite():
+        await show_invite_friends(app)
+
     def lobby_callback():
+        app.social.tick()
         if client.should_start_game:
             client.should_start_game = False
             return "start"
@@ -511,6 +629,8 @@ async def show_lobby_screen(app, client: multiplayer.GameClient, is_admin: bool)
         buttons.append(button(t("lobby.mode_btn"), BTN_PURPLE,
                               lambda: client.admin_mode("classic" if client.mode == "oil" else "oil")))
     buttons.append(button(t("lobby.players_btn"), BTN_BLUE, on_players))
+    if is_admin and friends_client.is_signed_in():
+        buttons.append(button(t("lobby.invite"), BTN_GOLD, on_invite))
     buttons.append(button(t("lobby.disconnect"), BTN_RED, leave))
     return await run_overlay(t("lobby.title"), info, buttons, on_esc=leave, per_frame=lobby_callback)
 
@@ -575,8 +695,15 @@ async def handle_multiplayer(app) -> Optional[str]:
                         return "start"
 
 
+def daily_reset_text() -> str:
+    """Text like ``Daily resets in 3h 12m``: the daily challenge changes at midnight UTC."""
+    now = datetime.datetime.now(datetime.UTC)
+    left = (now.replace(hour=0, minute=0, second=0, microsecond=0) + datetime.timedelta(days=1) - now).seconds // 60
+    return t("menu.daily_in", time=f"{left // 60}h {left % 60:02d}m")
+
+
 def main_menu_footer(app) -> tuple[str, str]:
-    left = f"v{__version__}"
+    left = f"v{__version__}  •  {daily_reset_text()}"
     right = app.name + (" ✓" if friends_client.is_signed_in() else "")
     return left, right
 

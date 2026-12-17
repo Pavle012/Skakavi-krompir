@@ -200,62 +200,60 @@ def _sky(width: int, height: int) -> pygame.Surface:
     return _sky_cache[key]
 
 
-class MenuBackground:
-    """Drifting clouds, scrolling pipes and a bobbing potato behind the main menu."""
+class AmbientBackground:
+    """Calm backdrop for the main menu: parallax clouds, rolling hills, drifting potatoes and twinkles."""
 
     def __init__(self, potato: Optional[pygame.Surface], width: int = sim.WIDTH, height: int = sim.HEIGHT):
         self.w, self.h = width, height
-        self.potato = potato
         self.t = 0.0
-        self.scroll = 0.0
-        self.clouds = [
-            [_rng.uniform(0, width), _rng.uniform(30, 260), _rng.uniform(0.6, 1.4), _rng.uniform(8, 24)]
-            for _ in range(7)
-        ]
-        self.pipes: list[list[float]] = []  # x, gap_center, gap, color_index
-        self.spacing = 330
-        x = width + 100
-        for _ in range(6):
-            self.pipes.append(self._new_pipe(x))
-            x += self.spacing
-        self.palette = [(46, 160, 90), (200, 90, 70), (120, 80, 200), (230, 170, 40), (60, 140, 200)]
-
-    def _new_pipe(self, x: float) -> list[float]:
-        return [x, _rng.uniform(220, 380), 230.0, float(_rng.randrange(5))]
+        # (x, y, scale, speed, shade) - farther clouds are smaller, slower and bluer
+        self.clouds = [[_rng.uniform(0, width), _rng.uniform(20, height * 0.45), s, sp, shade]
+                       for s, sp, shade in ((0.6, 6, (214, 236, 250)), (0.9, 11, (232, 244, 254)),
+                                            (1.3, 18, (246, 251, 255))) for _ in range(3)]
+        self.sprite: Optional[pygame.Surface] = None
+        if potato is not None:
+            self.sprite = pygame.transform.smoothscale(potato, (36, max(1, int(36 * potato.get_height() / potato.get_width()))))
+        # x, y, phase, speed, sway
+        self.potatoes = [[_rng.uniform(0, width), _rng.uniform(0, height), _rng.uniform(0, 6.28),
+                          _rng.uniform(14, 30), _rng.uniform(10, 28)] for _ in range(6)]
+        self.sparkles = [[_rng.uniform(0, width), _rng.uniform(0, height * 0.6), _rng.uniform(0, 6.28)] for _ in range(22)]
 
     def update(self, dt: float) -> None:
         self.t += dt
         for c in self.clouds:
             c[0] -= c[3] * dt
-            if c[0] < -160:
-                c[0] = self.w + 120
-                c[1] = _rng.uniform(30, 260)
-        speed = 55.0
-        for p in self.pipes:
-            p[0] -= speed * dt
-        if self.pipes and self.pipes[0][0] < -sim.PIPE_W - 20:
-            self.pipes.pop(0)
-            self.pipes.append(self._new_pipe(self.pipes[-1][0] + self.spacing))
+            if c[0] < -170 * c[2]:
+                c[0] = self.w + 60
+                c[1] = _rng.uniform(20, self.h * 0.45)
+        for p in self.potatoes:
+            p[1] -= p[3] * dt
+            if p[1] < -50:
+                p[0], p[1] = _rng.uniform(0, self.w), self.h + 50
+
+    def _hills(self, screen: pygame.Surface, base: float, amp: float, wavelength: float, speed: float, color) -> None:
+        pts = [(0, self.h)]
+        for x in range(0, self.w + 24, 24):
+            pts.append((x, base + math.sin((x + self.t * speed) / wavelength) * amp))
+        pts.append((self.w, self.h))
+        pygame.draw.polygon(screen, color, pts)
 
     def draw(self, screen: pygame.Surface) -> None:
         screen.blit(_sky(self.w, self.h), (0, 0))
-        for cx, cy, scale, _ in self.clouds:
+        for x, y, phase in self.sparkles:
+            glow = (math.sin(self.t * 1.6 + phase) + 1) / 2
+            if glow > 0.55:
+                r = 1 + int(glow * 2)
+                pygame.draw.circle(screen, (255, 255, 255), (int(x), int(y)), r)
+        for cx, cy, scale, _, shade in self.clouds:
             for dx, dy, r in ((0, 0, 26), (24, -10, 32), (52, 0, 26), (26, 8, 28)):
-                pygame.draw.circle(screen, (245, 250, 255), (int(cx + dx * scale), int(cy + dy * scale)), int(r * scale))
-        for x, center, gap, ci in self.pipes:
-            color = self.palette[int(ci)]
-            dark = lerp_color(color, (0, 0, 0), 0.25)
-            top_h = int(center - gap / 2)
-            bot_y = int(center + gap / 2)
-            pygame.draw.rect(screen, color, (int(x), 0, sim.PIPE_W, top_h))
-            pygame.draw.rect(screen, color, (int(x), bot_y, sim.PIPE_W, self.h - bot_y))
-            pygame.draw.rect(screen, dark, (int(x) - 4, top_h - 18, sim.PIPE_W + 8, 18), border_radius=3)
-            pygame.draw.rect(screen, dark, (int(x) - 4, bot_y, sim.PIPE_W + 8, 18), border_radius=3)
-        if self.potato is not None:
-            bob = math.sin(self.t * 2.2) * 18
-            angle = math.sin(self.t * 2.2 + 0.8) * 14
-            rotated = pygame.transform.rotate(self.potato, angle)
-            screen.blit(rotated, rotated.get_rect(center=(95, 300 + bob)))
+                pygame.draw.circle(screen, shade, (int(cx + dx * scale), int(cy + dy * scale)), int(r * scale))
+        self._hills(screen, self.h * 0.84, 18, 90, 14, (96, 178, 120))
+        self._hills(screen, self.h * 0.90, 14, 60, 26, (62, 150, 96))
+        if self.sprite is not None:
+            for x, y, phase, _, sway in self.potatoes:
+                px = x + math.sin(self.t * 0.8 + phase) * sway
+                img = self.sprite if lite() else pygame.transform.rotate(self.sprite, math.sin(self.t + phase) * 25)
+                screen.blit(img, img.get_rect(center=(int(px), int(y))))
 
 
 # --------------------------------------------------------------------------

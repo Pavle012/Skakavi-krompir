@@ -224,6 +224,33 @@ def list_friend_hosts() -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# Online players and game invites
+# ---------------------------------------------------------------------------
+def lobby_state() -> Optional[dict]:
+    """Who is online plus pending friend requests and game invites (also the "I am online" heartbeat).
+
+    ``{"players": [...], "requests": [...], "invites": [...]}``, or ``None`` when the server can't be reached.
+    """
+    status, data = _request("GET", "/lobby/state")
+    if status == 200 and isinstance(data, dict):
+        return {key: data.get(key) if isinstance(data.get(key), list) else [] for key in ("players", "requests", "invites")}
+    return None
+
+
+def send_game_invite(target: str) -> bool:
+    """Invite a friend to the lobby we are hosting."""
+    return _ok("POST", "/invites", {"target": target})
+
+
+def respond_game_invite(invite_id: int, accept: bool) -> Optional[str]:
+    """Answer an invite; returns the lobby's session id when accepted and still open, else ``None``."""
+    status, data = _request("POST", "/invites/respond", {"id": invite_id, "accept": accept})
+    if status == 200 and accept and isinstance(data, dict):
+        return data.get("session_id")
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Multiplayer sessions
 # ---------------------------------------------------------------------------
 def create_multiplayer_session(owner: str, host_name: str, description: str = "Skakavi Krompir host") -> Optional[dict]:

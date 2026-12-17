@@ -36,6 +36,7 @@ from game import (
     scores,
     settings,
     sim,
+    social,
 )
 from game.i18n import set_language, t
 from shared import dependencies, friends_client, multiplayer, web
@@ -68,7 +69,8 @@ class App:
         self.sprites: Optional[render.SpriteCache] = None
         self.potato_png: Optional[bytes] = None            # our potato as a small PNG, sent to multiplayer lobbies
         self.remote_skins: Optional[mpview.RemoteSkins] = None  # other players' potatoes
-        self.menu_bg: Optional[fx.MenuBackground] = None
+        self.menu_bg: Optional[fx.AmbientBackground] = None
+        self.social = social.Hub()  # who is online, popups, missed notifications
         self.powerup_types: list = []
         self.sounds: dict[str, Optional[pygame.mixer.Sound]] = {}
         self.mp_client: Optional[multiplayer.GameClient] = None
@@ -254,8 +256,12 @@ class App:
             if await menus.handle_multiplayer(self) == "start":
                 return self._multiplayer_setup()
             return None
-        if isinstance(res, tuple) and res[0] == "discord_join":
+        if isinstance(res, tuple) and res[0] in ("discord_join", "invite_join"):
             if await menus.join_session(self, res[1]) == "start":
+                return self._multiplayer_setup()
+            return None
+        if isinstance(res, tuple) and res[0] == "host_invite":
+            if await menus.host_and_invite(self, res[1]) == "start":
                 return self._multiplayer_setup()
             return None
         if isinstance(res, tuple) and res[0] in ("watch", "race"):
@@ -318,7 +324,7 @@ class App:
         def background(surface, dt):
             size = surface.get_size()
             if self.menu_bg is None or (self.menu_bg.w, self.menu_bg.h) != size:
-                self.menu_bg = fx.MenuBackground(self.potato, *size)
+                self.menu_bg = fx.AmbientBackground(self.potato, *size)
             self.menu_bg.update(dt)
             self.menu_bg.draw(surface)
 
@@ -341,11 +347,21 @@ class App:
             picked = await replays.start()
             return picked if picked else None
 
+        hub = self.social
         buttons = [
             menus.button(t("menu.start"), pygame_ui.BTN_GREEN, lambda: "start"),
             menus.button(t("menu.daily"), pygame_ui.BTN_ORANGE, lambda: "daily"),
             menus.button(t("menu.oil"), pygame_ui.BTN_ORANGE, lambda: "oil"),
             menus.button(t("menu.multiplayer"), pygame_ui.BTN_PURPLE, lambda: "multiplayer"),
+        ]
+        if friends_client.is_signed_in():
+            buttons.append(menus.button(lambda: t("menu.online", count=len(hub.players)), pygame_ui.BTN_BLUE,
+                                        lambda: "players"))
+            buttons.append(menus.button(t("menu.notifications"), pygame_ui.BTN_GOLD, lambda: "notifications",
+                                        badge=lambda: hub.missed_count))
+        else:
+            buttons.append(menus.button(t("menu.go_online"), pygame_ui.BTN_BLUE, lambda: "sign_in"))
+        buttons += [
             menus.button(t("menu.achievements"), ((255, 215, 0), (218, 165, 32)), open_achievements),
             menus.button(t("menu.settings"), pygame_ui.BTN_PURPLE, settings_action),
             menus.button(t("menu.scores"), pygame_ui.BTN_BLUE, open_scores),
@@ -355,12 +371,21 @@ class App:
             buttons.append(menus.button(t("menu.quit"), pygame_ui.BTN_RED, lambda: "exit"))
         if web.IS_WEB:
             buttons.append(menus.button(t("menu.get_app"), pygame_ui.BTN_GREEN, menus.get_desktop_app))
-        left, right = menus.main_menu_footer(self)
-        return await menus.run_overlay(
+        _, right = menus.main_menu_footer(self)
+        res = await menus.run_overlay(
             GAME_NAME, [], buttons, background=background, dim=30, wave_title=True,
             on_esc=lambda: "exit", on_enter=lambda: "start", per_frame=poll_discord,
-            footer_left=left, footer_right=right, footer_center=lambda: self.server_warning,
+            footer_left=lambda: menus.main_menu_footer(self)[0], footer_right=right,
+            footer_center=lambda: self.server_warning, side=social.PlayersPanel(hub), hud=hub,
         )
+        if res == "sign_in":
+            await menus.ensure_signed_in(self)
+            return "reload"
+        if res == "players":
+            return await menus.show_online_players(self) or "reload"
+        if res == "notifications":
+            return await menus.show_notifications(self) or "reload"
+        return res
 
     # ------------------------------------------------------------------
     # Records / leaderboard helpers
