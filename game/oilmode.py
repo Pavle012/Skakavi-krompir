@@ -7,7 +7,7 @@ import math
 
 import pygame
 
-from game import controls, display, menus, mpview, oil, pygame_ui, records, settings, sim
+from game import controls, display, gfx, menus, mpview, oil, pygame_ui, records, settings, sim
 from game.i18n import t
 from shared import web
 
@@ -210,9 +210,9 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None) -> str:
             return int(h * 0.62 - (y - cam_y))
 
         canvas.fill((28, 24, 34))
-        pygame.draw.rect(canvas, (52, 44, 58), (ox, 0, int(oil.WIDTH), h))
+        gfx.rect(canvas, (52, 44, 58), (ox, 0, int(oil.WIDTH), h))
         for x in (ox - 12, ox + int(oil.WIDTH)):
-            pygame.draw.rect(canvas, (120, 125, 140), (x, 0, 12, h))
+            gfx.rect(canvas, (120, 125, 140), (x, 0, 12, h))
 
         climb.level.ensure(cam_y + h)
         for p in climb.level.platforms:
@@ -221,10 +221,10 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None) -> str:
                 continue
             cx = ox + p.center(climb.steps) + (((climb.steps // 3) % 2) * 3 if p.index in climb.crumbling else 0)
             color = COLORS["butter"] if climb.grease else COLORS[p.kind]
-            pygame.draw.rect(canvas, color, (cx - p.w / 2, py, p.w, 14), border_radius=6)
+            gfx.rect(canvas, color, (cx - p.w / 2, py, p.w, 14), border_radius=6)
             if p.pickup and p.index not in climb.taken:
                 col, mark = PICKUPS[p.pickup]
-                pygame.draw.circle(canvas, col, (int(cx), py - 24), 14)
+                gfx.circle(canvas, col, (int(cx), py - 24), 14)
                 _text(canvas, mark, 20, (255, 255, 255), (int(cx), py - 24))
 
         def potato(sprites, x, y, label, canvas=canvas, ox=ox, sy=sy):
@@ -237,21 +237,21 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None) -> str:
         if not climb.dead:
             potato(app.sprites, cam_x, climb.y, t("mp.you") if client else "")
             if climb.shield:
-                pygame.draw.circle(canvas, (80, 220, 255), (int(ox + climb.x), sy(climb.y) - 24), 40, 3)
+                gfx.circle(canvas, (80, 220, 255), (int(ox + climb.x), sy(climb.y) - 24), 40, 3)
 
         # your own oil (while watching someone else it is not their oil, so it is hidden)
         surface_y = sy(climb.oil)
         if watched is None and surface_y < h:
             wave = [(x, surface_y + math.sin(x * 0.04 + pygame.time.get_ticks() * 0.005) * 6)
                     for x in range(ox, ox + int(oil.WIDTH) + 1, 20)]
-            pygame.draw.polygon(canvas, (240, 165, 25), wave + [(ox + oil.WIDTH, h), (ox, h)])
-            pygame.draw.lines(canvas, (255, 225, 110), False, wave, 4)
+            gfx.polygon(canvas, (240, 165, 25), wave + [(ox + oil.WIDTH, h), (ox, h)])
+            gfx.lines(canvas, (255, 225, 110), False, wave, 4)
 
         if ink > 0:
-            layer = pygame.Surface((w, h), pygame.SRCALPHA)
+            layer = gfx.surface((w, h), pygame.SRCALPHA)
             for i in range(7):
                 pos = (ox + (i * 233) % int(oil.WIDTH), 60 + (i * 179) % max(1, h - 160))
-                pygame.draw.circle(layer, (10, 5, 20, int(235 * min(1.0, ink))), pos, 60 + (i * 17) % 40)
+                gfx.circle(layer, (10, 5, 20, int(235 * min(1.0, ink))), pos, 60 + (i * 17) % 40)
             canvas.blit(layer, (0, 0))
 
         _text(canvas, t("oil.height", m=climb.score), 30, (255, 255, 255), (w // 2, 28))

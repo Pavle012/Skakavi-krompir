@@ -84,6 +84,7 @@ async def start() -> None:
          "options": [str(c) for c in settings.SCALE_CHOICES],
          "labels": {str(c): (t("settings.scale_fit") if c == 0 else f"{c:g}x") for c in settings.SCALE_CHOICES}},
         {"type": "bool", "key": "fullscreen", "label": t("settings.fullscreen")},
+        {"type": "bool", "key": "sharp", "label": t("settings.sharp")},
         {"type": "bool", "key": "auto_pause", "label": t("settings.auto_pause")},
         {"type": "select", "key": "effects", "label": t("settings.effects"), "options": ["full", "low"],
          "labels": {k: t(f"settings.effects_{k}") for k in ("full", "low")}},
@@ -111,6 +112,8 @@ async def start() -> None:
     if web.IS_WEB:  # the browser decides window size and frame rate
         hidden = {"max_fps", "ui_scale", "fullscreen", "discord_rich_presence"}
         defs = [d for d in defs if d.get("key") not in hidden]
+    else:  # on the desktop every render scale is already drawn sharply
+        defs = [d for d in defs if d.get("key") != "sharp"]
     updated = await pygame_ui.draw_settings_screen(defs, current)
     settings.save(settings.from_ui(updated))
     i18n.set_language(settings.get("language"))

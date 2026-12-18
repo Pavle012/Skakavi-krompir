@@ -30,6 +30,7 @@ SCHEMA: dict[str, tuple] = {
     "show_fps": (bool, False, None, None, None),
     "fullscreen": (bool, False, None, None, None),
     "ui_scale": (float, 1.0, 0.0, 4.0, SCALE_CHOICES),
+    "sharp": (bool, True, None, None, None),  # browser only: draw at the real pixel size instead of a stretched canvas
     "auto_pause": (bool, True, None, None, None),
     "volume": (float, 0.5, 0.0, 1.0, None),
     "muted": (bool, False, None, None, None),
