@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import datetime
 import math
+import time
 from collections.abc import Callable
 from typing import Optional
 
 import pygame
 
-from game import cloud, display, fx, gfx, loading, pygame_ui, social
+from game import cloud, display, fx, gfx, loading, pygame_ui, replays, social
 from game.i18n import t
 from game.pygame_ui import BTN_BLUE, BTN_GOLD, BTN_GREEN, BTN_ORANGE, BTN_PURPLE, BTN_RED
 from shared import friends_client, multiplayer, web
@@ -439,7 +440,8 @@ async def show_friend_inbox() -> None:
     await message(t("friends.inbox"), [t(key, name=requester)], error=not ok)
 
 
-async def show_friend_hosts() -> Optional[str]:
+async def show_friend_hosts() -> Optional[tuple[str, str]]:
+    """Pick a friend's lobby: returns ``("join" | "watch", session_id)``."""
     hosts = friends_client.list_friend_hosts()
     if not hosts:
         await message(t("friends.hosts_title"), [t("friends.no_hosts")])
@@ -449,10 +451,12 @@ async def show_friend_hosts() -> Optional[str]:
         t("friends.hosts_title"), rows,
         [(t("friends.col_host"), 0.4), (t("friends.col_owner"), 0.25), (t("friends.col_desc"), 0.35)],
         action_buttons_per_row=[{"label": t("friends.connect"), "color": (46, 204, 113), "hover": (39, 174, 96),
-                                 "value": "connect"}],
+                                 "value": "connect"},
+                                {"label": t("mp.watch"), "color": (52, 152, 219), "hover": (41, 128, 185),
+                                 "value": "watch"}],
         close_label=t("common.back"))
-    if sel and sel[1] == "connect":
-        return hosts[sel[0]].get("session_id")
+    if sel and sel[0] != "footer" and hosts[sel[0]].get("session_id"):
+        return ("watch" if sel[1] == "watch" else "join"), hosts[sel[0]]["session_id"]
     return None
 
 
@@ -533,13 +537,18 @@ async def show_online_players(app) -> Optional[tuple]:
             t("social.players_title"), rows, [(t("mp.col_player"), 0.6), (t("mp.col_state"), 0.4)],
             action_buttons_per_row=[
                 {"label": t("social.add"), "color": (155, 89, 182), "hover": (142, 68, 173), "value": "add"},
-                {"label": t("social.invite"), "color": (52, 152, 219), "hover": (41, 128, 185), "value": "invite"}],
+                {"label": t("social.invite"), "color": (52, 152, 219), "hover": (41, 128, 185), "value": "invite"},
+                {"label": t("mp.watch"), "color": (230, 126, 34), "hover": (211, 84, 0), "value": "watch"}],
             close_label=t("common.back"))
         if not sel or sel[0] == "footer":
             return None
         player, action = players[sel[0]], sel[1]
         name = player["name"]
-        if action == "add":
+        if action == "watch":
+            if player.get("session"):
+                return ("spectate", player["session"])
+            await message(t("mp.watch"), [t("mp.not_hosting", name=name)])
+        elif action == "add":
             if player.get("friend"):
                 await message(t("friends.request_title"), [t("social.already_friends", name=name)])
             elif player.get("incoming"):
@@ -587,7 +596,7 @@ async def show_notifications(app) -> Optional[tuple]:
 async def host_and_invite(app, name: str) -> Optional[str]:
     """Open a lobby right away, invite ``name`` and wait in it. Returns ``"start"`` when a game begins."""
     host = multiplayer.SessionHost(app.name)
-    if not host.start(owner=app.name, host_name=f"{app.name}'s host"):
+    if not host.start(owner=app.name, host_name=f"{app.name}'s host", public=False):  # for that friend only
         await message(t("mp.title"), [t("mp.host_failed")], error=True)
         return None
     app.mp_host = host
@@ -617,6 +626,14 @@ async def show_lobby_screen(app, client: multiplayer.GameClient, is_admin: bool)
     async def on_invite():
         await show_invite_friends(app)
 
+    async def on_copy_link():
+        link = await loading.run(friends_client.invite_link, client.session_id, message=t("loading.connecting"))
+        text = link or client.session_id  # no web version to point to: the code still works with "Join with Code"
+        if replays.copy_to_clipboard(text):
+            app.social.info(t("lobby.link_copied" if link else "lobby.code_copied"))
+        else:
+            app.social.info(t("lobby.copy_failed"))
+
     def lobby_callback():
         app.social.tick()
         if client.should_start_game:
@@ -642,20 +659,80 @@ async def show_lobby_screen(app, client: multiplayer.GameClient, is_admin: bool)
         buttons.append(button(t("lobby.mode_btn"), BTN_PURPLE,
                               lambda: client.admin_mode("classic" if client.mode == "oil" else "oil")))
     buttons.append(button(t("lobby.players_btn"), BTN_BLUE, on_players))
+    if is_admin:
+        buttons.append(button(lambda: t("lobby.open" if client.public else "lobby.private"), BTN_ORANGE,
+                              lambda: client.admin_public(not client.public)))
+    buttons.append(button(t("lobby.copy_link"), BTN_GOLD, on_copy_link))
     if is_admin and friends_client.is_signed_in():
         buttons.append(button(t("lobby.invite"), BTN_GOLD, on_invite))
     buttons.append(button(t("lobby.disconnect"), BTN_RED, leave))
-    return await run_overlay(t("lobby.title"), info, buttons, on_esc=leave, per_frame=lobby_callback)
+    return await run_overlay(t("lobby.title"), info, buttons, on_esc=leave, per_frame=lobby_callback, hud=app.social)
 
 
 async def _join(app, session_id: str, admin_key: Optional[str] = None):
     client = multiplayer.GameClient(session_id, app.name, admin_key)
     client.skin_png = app.potato_png  # the others see our potato, not their own
-    if client.connect():
+    if await loading.run(client.connect, message=t("loading.connecting")):
         app.mp_client = client
         return await show_lobby_screen(app, client, bool(admin_key))
     await message(t("mp.title"), [t("mp.connect_failed"), client.last_error[:60]] if client.last_error else [t("mp.connect_failed")], error=True)
     return None
+
+
+async def watch_session(app, session_id: str) -> Optional[str]:
+    """Watch a lobby without joining it. Returns ``"start"`` once connected (the game screen shows the round)."""
+    client = multiplayer.GameClient(session_id, app.name, spectator=True)
+    if await loading.run(client.connect, message=t("loading.connecting")):
+        backdrop, began = display.canvas().copy(), time.monotonic()
+        while not client.connection_error and not client.client_id and time.monotonic() - began < 8:
+            for event in display.events():
+                if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
+                    client.disconnect()
+                    return None
+            loading.draw(backdrop, t("loading.connecting"), time.monotonic() - began)
+            display.present()
+            await asyncio.sleep(1 / 30)
+        if client.client_id and not client.connection_error:
+            client.should_start_game = False  # that flag means "a new round began" once we are watching
+            app.mp_client = client
+            return "start"
+        client.disconnect()
+    lines = [t("mp.watch_failed")] + ([client.last_error[:60]] if client.last_error else [])
+    await message(t("mp.title"), lines, error=True)
+    return None
+
+
+def _lobby_rows(lobbies: list[dict]) -> list[tuple]:
+    return [(str(lb.get("host") or "?"), f"{lb.get('players', 0)}/{lb.get('max_players', 16)}",
+             t("mode.RisingOil" if lb.get("mode") == "oil" else "mode.Flappy"),
+             t("mp.status_round" if lb.get("in_progress") else "mp.status_waiting")) for lb in lobbies]
+
+
+async def show_open_lobbies(app) -> Optional[str]:
+    """Public lobbies anyone can join, without waiting for friends. Returns the chosen lobby's id."""
+    while True:
+        lobbies = await loading.run(friends_client.list_open_lobbies, message=t("loading.connecting"))
+        if not lobbies:
+            await message(t("mp.open_title"), [t("mp.no_open"), t("mp.no_open2")])
+            return None
+        sel = await pygame_ui.draw_scrollable_list(
+            t("mp.open_title"), _lobby_rows(lobbies),
+            [(t("mp.col_host"), 0.3), (t("mp.col_players"), 0.15), (t("mp.col_mode"), 0.25), (t("mp.col_status"), 0.3)],
+            action_buttons_per_row=[{"label": t("mp.join"), "color": (46, 204, 113), "hover": (39, 174, 96), "value": "join"}],
+            close_label=t("common.back"))
+        if not sel or sel[0] == "footer":
+            return None
+        return lobbies[sel[0]]["session_id"]
+
+
+async def quick_play(app) -> Optional[str]:
+    """Join the best open lobby: one still waiting for a round first, then the fullest. Returns ``"start"`` or ``None``."""
+    lobbies = await loading.run(friends_client.list_open_lobbies, message=t("loading.connecting"))
+    if not lobbies:
+        await message(t("mp.quick_play"), [t("mp.no_open"), t("mp.no_open2")])
+        return None
+    best = min(lobbies, key=lambda lb: (bool(lb.get("in_progress")), -int(lb.get("players", 0))))
+    return await _join(app, best["session_id"])
 
 
 async def join_session(app, session_id: str):
@@ -668,8 +745,10 @@ async def handle_multiplayer(app) -> Optional[str]:
     app.discord.update(t("presence.mp"), t("presence.browsing"))
     while True:
         choice = await run_overlay(t("mp.title"), [t("mp.subtitle")], [
+            button(t("mp.quick_play"), BTN_GREEN, lambda: "quick"),
+            button(t("mp.open_lobbies"), BTN_GREEN, lambda: "open"),
             button(t("mp.host"), BTN_BLUE, lambda: "create"),
-            button(t("mp.join_code"), BTN_GREEN, lambda: "code"),
+            button(t("mp.join_code"), BTN_ORANGE, lambda: "code"),
             button(t("mp.chat"), BTN_PURPLE, lambda: "chat"),
             button(t("mp.friends"), BTN_PURPLE, lambda: "friends"),
             button(t("common.back"), BTN_RED, lambda: "back"),
@@ -678,6 +757,14 @@ async def handle_multiplayer(app) -> Optional[str]:
             return None
         if choice == "chat":
             await show_chat_screen(app)
+        elif choice == "quick":
+            if await quick_play(app) == "start":
+                return "start"
+            app.leave_multiplayer()
+        elif choice == "open":
+            session_id = await show_open_lobbies(app)
+            if session_id and await _join(app, session_id) == "start":
+                return "start"
         elif choice == "create":
             host = multiplayer.SessionHost(app.name)
             if not host.start(owner=app.name, host_name=f"{app.name}'s host"):
@@ -688,8 +775,9 @@ async def handle_multiplayer(app) -> Optional[str]:
                 return "start"
             app.leave_multiplayer()
         elif choice == "code":
-            code = await pygame_ui.draw_text_input(t("mp.join_code"), t("mp.code_prompt"), max_len=64)
-            if code and await _join(app, code.strip()) == "start":
+            code = await pygame_ui.draw_text_input(t("mp.join_code"), t("mp.code_prompt"), max_len=200)
+            code = friends_client.parse_join_code(code or "")  # a pasted invite link works too
+            if code and await _join(app, code) == "start":
                 return "start"
         elif choice == "friends" and await ensure_signed_in(app):
             while True:
@@ -703,8 +791,11 @@ async def handle_multiplayer(app) -> Optional[str]:
                 elif sub == "add":
                     await show_add_friend()
                 elif sub == "hosts":
-                    session_id = await show_friend_hosts()
-                    if session_id and await _join(app, session_id) == "start":
+                    picked = await show_friend_hosts()
+                    if picked and picked[0] == "watch":
+                        if await watch_session(app, picked[1]) == "start":
+                            return "start"
+                    elif picked and await _join(app, picked[1]) == "start":
                         return "start"
 
 

@@ -29,10 +29,16 @@ def _buttons(canvas) -> dict[str, pygame.Rect]:
             "jump": pygame.Rect(w - size - 14, y, size, size)}
 
 
-async def play(app, seed: int, *, multiplayer: bool = False, day=None) -> str:
-    """One round. Returns ``"restart"``, ``"menu"`` or ``"exit"``."""
+async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_height: float = 0.0,
+               spectate: bool = False) -> str:
+    """One round. Returns ``"restart"``, ``"menu"`` or ``"exit"``.
+
+    ``start_height``: arrive in a round that is already running (multiplayer). ``spectate``: only watch it.
+    """
     client = app.mp_client if multiplayer else None
-    climb = oil.Climb(seed)
+    climb = oil.Climb(seed, start_height if client else 0.0)
+    if client and spectate:
+        climb.dead = True   # watching: same screen as after dying, minus the potato
     s = settings.load()
     fingers: dict[int, tuple[int, int]] = {}
     touch = web.IS_WEB
@@ -81,6 +87,8 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None) -> str:
             elif action == controls.PAUSE:
                 if not client:
                     paused = True
+                elif client.spectator:
+                    return "menu"
                 elif leave_armed > 0:
                     return "menu"
                 else:
@@ -275,9 +283,10 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None) -> str:
                 oy = display.field_offset(h)
                 mpview.draw_player_list(canvas, roster, oy, mouse=mouse, can_kick=client.is_admin, selectable=True,
                                         followed_id=follow, hits=hits)
-                mpview.draw_spectator_panel(canvas, h - sim.HEIGHT, status=[t("oil.height", m=climb.score)],
+                mpview.draw_spectator_panel(canvas, h - sim.HEIGHT,
+                                            status=[] if client.spectator else [t("oil.height", m=climb.score)],
                                             my_ready=bool(me.get("ready")), is_host=client.is_admin,
-                                            mouse=mouse, hits=hits)
+                                            mouse=mouse, hits=hits, watcher=client.spectator)
         if touch and not climb.dead and not over:
             for name, rect in _buttons(canvas).items():
                 pygame_ui.draw_rounded_rect(canvas, (30, 30, 45), rect, radius=18, border=2,

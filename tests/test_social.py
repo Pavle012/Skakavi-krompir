@@ -209,6 +209,22 @@ class DrawingTests(unittest.TestCase):
         self.assertEqual(self.click(button.center), (("host_invite", "p0"),))
         self.assertIsNone(self.sky.card)
 
+    def test_card_of_a_hosting_friend_offers_watching_their_game(self):
+        self.hub.players[0]["session"] = "sid-0"   # p0 is a hosting friend
+        self.settle()
+        x, y, _ = self.sky._pos["p0"]
+        self.click((x, y))
+        self.frames(1)
+        card = self.sky._card_rect("p0")
+        self.assertEqual(card.h, social.CARD_H + social.CARD_WATCH_H)
+        self.assertFalse(self.sky._watch_button(card).colliderect(self.sky._card_button(card)))
+        self.assertEqual(self.click(self.sky._watch_button(card).center), (("spectate", "sid-0"),))
+        self.assertIsNone(self.sky.card)
+
+    def test_card_without_a_lobby_to_watch_keeps_its_size(self):
+        self.settle()
+        self.assertEqual(self.sky._card_rect("p1").h, social.CARD_H)
+
     def test_card_button_for_a_stranger_sends_a_friend_request(self):
         self.settle()
         x, y, _ = self.sky._pos["p1"]

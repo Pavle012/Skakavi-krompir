@@ -21,7 +21,7 @@ class ServerTests(unittest.TestCase):
         import server
         self.server = importlib.reload(server)
         for limiter in (self.server.login_limiter, self.server.register_limiter, self.server.submit_limiter,
-                        self.server.chat_limiter, self.server.session_limiter):
+                        self.server.chat_limiter, self.server.session_limiter, self.server.lobby_list_limiter):
             limiter.hits.clear()
         self.client_cm = TestClient(self.server.app)
         self.client = self.client_cm.__enter__()
@@ -292,6 +292,165 @@ class ServerTests(unittest.TestCase):
             self.assertNotIn(guest_id, session.players)
             self.assertNotIn(guest_id, session.skins)
         self.client.post("/multiplayer/sessions/end", json={"session_id": sid, "admin_key": key})
+
+    # --- open lobbies, spectators, late joins ---
+    def _lobby(self, **extra):
+        r = self.client.post("/multiplayer/sessions", json={"owner": "hosty", "host_name": "h", **extra})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()["session_id"], r.json()["admin_key"]
+
+    @staticmethod
+    def _wait(condition, seconds=2.0):
+        import time
+        deadline = time.time() + seconds
+        while time.time() < deadline and not condition():
+            time.sleep(0.02)
+        return condition()
+
+    def test_open_lobbies_list_public_lobbies_with_players_only_and_the_host_can_hide_one(self):
+        public_id, public_key = self._lobby()
+        private_id, private_key = self._lobby(public=False)
+        self.assertEqual(self.client.get("/lobbies/open").json(), [])  # nobody connected yet
+        with self.client.websocket_connect(f"/multiplayer/ws/{public_id}") as host, \
+                self.client.websocket_connect(f"/multiplayer/ws/{private_id}") as hidden:
+            host.receive_json()
+            hidden.receive_json()
+            host.send_json({"type": "join", "name": "hosty", "admin_key": public_key})
+            hidden.send_json({"type": "join", "name": "shy", "admin_key": private_key})
+            self.assertTrue(self._wait(lambda: len(self.client.get("/lobbies/open").json()) == 1))
+            row = self.client.get("/lobbies/open").json()[0]  # no account needed
+            self.assertEqual((row["session_id"], row["players"], row["mode"], row["in_progress"]),
+                             (public_id, 1, "classic", False))
+            self.assertNotIn(private_id, [r["session_id"] for r in self.client.get("/lobbies/open").json()])
+
+            host.send_json({"type": "admin_public", "public": False})  # the host closes it...
+            self.assertTrue(self._wait(lambda: self.client.get("/lobbies/open").json() == []))
+            hidden.send_json({"type": "admin_public", "public": True})  # ...and opens the other one
+            self.assertTrue(self._wait(lambda: [r["session_id"] for r in self.client.get("/lobbies/open").json()] == [private_id]))
+        self.client.post("/multiplayer/sessions/end", json={"session_id": public_id, "admin_key": public_key})
+        self.client.post("/multiplayer/sessions/end", json={"session_id": private_id, "admin_key": private_key})
+
+    def test_only_the_host_can_change_whether_a_lobby_is_open(self):
+        sid, key = self._lobby()
+        with self.client.websocket_connect(f"/multiplayer/ws/{sid}") as host, \
+                self.client.websocket_connect(f"/multiplayer/ws/{sid}") as guest:
+            host.receive_json()
+            guest.receive_json()
+            host.send_json({"type": "join", "name": "hosty", "admin_key": key})
+            guest.send_json({"type": "join", "name": "guesty"})
+            session = self.server.multiplayer_sessions[sid]
+            self.assertTrue(self._wait(lambda: sum(p["name"] != "Unknown" for p in session.players.values()) == 2))
+            guest.send_json({"type": "admin_public", "public": False})
+            import time
+            time.sleep(0.2)
+            self.assertTrue(session.public)
+        self.client.post("/multiplayer/sessions/end", json={"session_id": sid, "admin_key": key})
+
+    def test_spectators_watch_without_being_players(self):
+        sid, key = self._lobby()
+        session = self.server.multiplayer_sessions[sid]
+        with self.client.websocket_connect(f"/multiplayer/ws/{sid}") as host:
+            host.receive_json()
+            host.send_json({"type": "join", "name": "hosty", "admin_key": key})
+            self.assertTrue(self._wait(lambda: session.players and next(iter(session.players.values()))["name"] == "hosty"))
+            with self.client.websocket_connect(f"/multiplayer/ws/{sid}?spectate=1") as watcher:
+                welcome = watcher.receive_json()
+                self.assertEqual((welcome["type"], welcome["spectator"]), ("welcome", True))
+                self.assertEqual(len(session.players), 1)  # a watcher is not a player...
+                self.assertEqual(len(session.connections), 1)
+                self.assertEqual(len(session.spectators), 1)
+                host.send_json({"type": "admin_start"})
+                for _ in range(40):  # ...but hears what the players do
+                    if watcher.receive_json()["type"] == "start_game":
+                        break
+                else:
+                    self.fail("the watcher got no start_game")
+                watcher.send_json({"type": "admin_start"})  # and can't do anything
+                watcher.send_json({"type": "join", "name": "sneaky"})
+                import time
+                time.sleep(0.2)
+                self.assertEqual([p["name"] for p in session.players.values()], ["hosty"])
+            self.assertTrue(self._wait(lambda: not session.spectators))
+        self.client.post("/multiplayer/sessions/end", json={"session_id": sid, "admin_key": key})
+
+    def test_a_lobby_has_room_for_a_limited_number_of_spectators(self):
+        sid, key = self._lobby()
+        session = self.server.multiplayer_sessions[sid]
+        with self.client.websocket_connect(f"/multiplayer/ws/{sid}") as host:
+            host.receive_json()
+            sockets = [self.client.websocket_connect(f"/multiplayer/ws/{sid}?spectate=1") for _ in range(self.server.MAX_SPECTATORS)]
+            for ws in sockets:
+                ws.__enter__().receive_json()
+            self.assertEqual(len(session.spectators), self.server.MAX_SPECTATORS)
+            from starlette.websockets import WebSocketDisconnect
+            with self.assertRaises(WebSocketDisconnect):
+                with self.client.websocket_connect(f"/multiplayer/ws/{sid}?spectate=1") as extra:
+                    extra.receive_json()
+            for ws in sockets:
+                ws.__exit__(None, None, None)
+        self.client.post("/multiplayer/sessions/end", json={"session_id": sid, "admin_key": key})
+
+    def test_late_joiner_in_classic_waits_and_in_rising_oil_arrives_at_the_average_height(self):
+        sid, key = self._lobby()
+        session = self.server.multiplayer_sessions[sid]
+        with self.client.websocket_connect(f"/multiplayer/ws/{sid}") as host, \
+                self.client.websocket_connect(f"/multiplayer/ws/{sid}") as guest:
+            host.receive_json()
+            guest.receive_json()
+            host.send_json({"type": "join", "name": "hosty", "admin_key": key})
+            guest.send_json({"type": "join", "name": "guesty"})
+            self.assertTrue(self._wait(lambda: sum(p["name"] != "Unknown" for p in session.players.values()) == 2))
+            self.assertFalse(self.client.get("/lobbies/open").json()[0]["in_progress"])
+            host.send_json({"type": "admin_start"})
+            self.assertTrue(self._wait(lambda: session.round_id == 1))
+
+            with self.client.websocket_connect(f"/multiplayer/ws/{sid}") as late:  # classic: watch until it ends
+                welcome = late.receive_json()
+                self.assertTrue(welcome["in_progress"])
+                self.assertIsNone(welcome["join_dist"])
+                self.assertTrue(self.client.get("/lobbies/open").json()[0]["in_progress"])
+                late.send_json({"type": "join", "name": "late"})
+                self.assertTrue(self._wait(lambda: any(p["name"] == "late" for p in session.players.values())))
+                self.assertFalse(next(p for p in session.players.values() if p["name"] == "late")["in_round"])
+
+            host.send_json({"type": "admin_mode", "mode": "oil"})
+            self.assertTrue(self._wait(lambda: session.mode == "oil"))
+            host.send_json({"type": "admin_start"})
+            self.assertTrue(self._wait(lambda: session.round_id == 2))
+            ids = {p["name"]: pid for pid, p in session.players.items()}
+            round_id = session.round_id
+            host.send_json({"type": "update", "x": 100, "y": 0, "rot": 0, "alive": True, "score": 0, "dist": 100.0, "round": round_id})
+            guest.send_json({"type": "update", "x": 100, "y": 0, "rot": 0, "alive": True, "score": 0, "dist": 70.0, "round": round_id})
+            self.assertTrue(self._wait(lambda: session.players[ids["guesty"]]["dist"] == 70.0 and session.players[ids["hosty"]]["dist"] == 100.0))
+            with self.client.websocket_connect(f"/multiplayer/ws/{sid}") as late:
+                welcome = late.receive_json()
+                self.assertTrue(welcome["in_progress"])
+                self.assertEqual(welcome["join_dist"], 85.0)  # (100 + 70) / 2
+                self.assertEqual(welcome["mode"], "oil")
+                late.send_json({"type": "join", "name": "late2"})
+                self.assertTrue(self._wait(lambda: any(p["name"] == "late2" for p in session.players.values())))
+                newcomer = next(pid for pid, p in session.players.items() if p["name"] == "late2")
+                self.assertTrue(session.players[newcomer]["in_round"])
+                self.assertEqual(session.players[newcomer]["dist"], 85.0)
+                self.assertIn(newcomer, session.contenders)  # the round waits for them too
+        self.client.post("/multiplayer/sessions/end", json={"session_id": sid, "admin_key": key})
+
+    def test_friends_see_the_lobby_id_of_a_hosting_friend_and_strangers_do_not(self):
+        alice, bob, carol = self.register("alice"), self.register("bob"), self.register("carol")
+        self.client.post("/friends/request", json={"target": "alice"}, headers=bob)
+        self.client.post("/friends/accept", json={"requester": "bob"}, headers=alice)
+        sid = self.client.post("/multiplayer/sessions", json={"owner": "alice", "host_name": "h"}, headers=alice).json()["session_id"]
+        self.client.get("/lobby/state", headers=alice)  # the heartbeat that makes her show up as online
+        seen_by_bob = {p["name"]: p for p in self.client.get("/lobby/state", headers=bob).json()["players"]}
+        self.assertEqual(seen_by_bob["alice"]["session"], sid)
+        seen_by_carol = {p["name"]: p for p in self.client.get("/lobby/state", headers=carol).json()["players"]}
+        self.assertTrue(seen_by_carol["alice"]["hosting"])
+        self.assertIsNone(seen_by_carol["alice"]["session"])
+
+    def test_health_reports_where_the_web_version_lives(self):
+        self.assertEqual(self.client.get("/health").json()["web_url"], "")
+        self.server.WEB_URL = "https://play.example.com"
+        self.assertEqual(self.client.get("/health").json()["web_url"], "https://play.example.com")
 
 
 if __name__ == "__main__":

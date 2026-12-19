@@ -430,6 +430,7 @@ def _draw_icon(screen: pygame.Surface, kind: str, center: tuple[int, int], t_now
 SPRITE_H = 56
 MAX_FLOATERS = 24
 CARD_W, CARD_H = 214, 104
+CARD_WATCH_H = 42  # the card grows by this much when it also offers "Watch"
 KEEP_OUT_X, KEEP_OUT_Y = 62, 52  # how far a potato (and its name tag) stays from a menu button
 ME = "\0me"  # key of our own potato (player names can't contain a NUL)
 
@@ -570,10 +571,15 @@ class PotatoSky:
             icons["pill"] = pygame.Rect(bell.x - 10 - 104, 15, 104, 34)
         return icons
 
+    def _can_watch(self, name: str) -> bool:
+        """A friend who is hosting a lobby can be watched from here."""
+        player = self.hub.player(name)
+        return bool(player and player.get("session"))
+
     def _card_rect(self, name: str) -> pygame.Rect:
         x, y, _scale = self._pos.get(name, (self.size[0] / 2, self.size[1] / 2, 1.0))
         w, h = self.size
-        rect = pygame.Rect(0, 0, CARD_W, CARD_H)
+        rect = pygame.Rect(0, 0, CARD_W, CARD_H + (CARD_WATCH_H if self._can_watch(name) else 0))
         rect.centerx = int(max(8 + CARD_W // 2, min(w - 8 - CARD_W // 2, x)))
         rect.top = int(y + SPRITE_H / 2 + 36)
         if rect.bottom > h - 8:
@@ -583,6 +589,10 @@ class PotatoSky:
     @staticmethod
     def _card_button(card: pygame.Rect) -> pygame.Rect:
         return pygame.Rect(card.x + 12, card.bottom - 46, card.w - 24, 34)
+
+    @staticmethod
+    def _watch_button(card: pygame.Rect) -> pygame.Rect:
+        return pygame.Rect(card.x + 12, card.bottom - 46 - CARD_WATCH_H, card.w - 24, 34)
 
     def _hit(self, pos) -> Optional[str]:
         for f in sorted(self.floaters, key=lambda fl: -self._pos.get(fl.name, (0, 0, 1))[1]):
@@ -638,6 +648,9 @@ class PotatoSky:
 
     def _card_action(self, pos, card: pygame.Rect) -> tuple:
         player = self.hub.player(self.card or "")
+        if player is not None and player.get("session") and self._watch_button(card).collidepoint(pos):
+            self.card = None
+            return (("spectate", player["session"]),)
         if player is None or not self._card_button(card).collidepoint(pos):
             return (None,)
         _label, _colors, enabled = self.hub.action_for(player)
@@ -762,6 +775,10 @@ class PotatoSky:
         status = t("social.hosting") if player.get("hosting") else (t("social.friend") if friend else t("social.status_stranger"))
         screen.blit(pygame_ui.font(14).render(status, True, (255, 170, 90) if player.get("hosting") else (150, 210, 170)),
                     (rect.x + 14, rect.y + 36))
+        if player.get("session"):
+            watch = self._watch_button(rect)
+            pygame_ui.draw_button(screen, watch, t("mp.watch"), (230, 126, 34), (211, 84, 0),
+                                  self.hover.update("card-watch", watch.collidepoint(mouse), dt), 17, (255, 255, 255))
         label, colors, enabled = self.hub.action_for(player)
         btn = self._card_button(rect)
         pygame_ui.draw_button(screen, btn, label, colors[0], colors[1],

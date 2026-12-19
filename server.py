@@ -33,7 +33,7 @@ from typing import Optional
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
-from game import sim
+from game import oil, sim
 
 DB = os.environ.get("SKAKAVI_DB", "scores.db")
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -44,10 +44,12 @@ SESSION_TTL = 60 * 24 * 3600
 MAX_NAME_LEN = 24
 MAX_SESSIONS = 50
 MAX_PLAYERS_PER_SESSION = 16
+MAX_SPECTATORS = 8
+LATE_JOIN_SCORE_SLACK = 3  # metres: a Rising Oil latecomer starts a little under the average (see join_dist)
 SESSION_IDLE_SECONDS = 300
 MAX_SKIN_BYTES = 30000   # a potato skin is a tiny PNG (the client sends it at sprite size)
 MAX_SKIN_DIM = 256
-MP_PROTOCOL = 3  # 3: Rising Oil; 2: world distance + skins + round counter (shown in /health and the welcome packet)
+MP_PROTOCOL = 4  # 4: open lobbies, spectators, late joins; 3: Rising Oil; 2: world distance + skins + round counter (shown in /health and the welcome packet)
 MAX_TEXT = 1024    # biggest websocket message, except for a skin
 MAX_SKIN_TEXT = MAX_SKIN_BYTES * 4 // 3 + 200
 MAX_WORLD_DIST = 5_000_000  # px a run can travel (30 min at the top speed is ~3M)
@@ -85,6 +87,8 @@ submit_limiter = RateLimiter(30, 60)
 chat_limiter = RateLimiter(30, 60)
 session_limiter = RateLimiter(10, 300)
 sync_limiter = RateLimiter(120, 60)
+lobby_list_limiter = RateLimiter(60, 60)
+WEB_URL = os.environ.get("SKAKAVI_WEB_URL", "").strip().rstrip("/")  # where the browser version is public
 verify_slots = threading.BoundedSemaphore(2)
 
 
@@ -740,8 +744,10 @@ def lobby_state(user: str = Depends(current_user)):
             "SELECT requester FROM friend_requests WHERE target = ? AND status = 'pending'", (user,))}
         outgoing = {r[0] for r in conn.execute(
             "SELECT target FROM friend_requests WHERE requester = ? AND status = 'pending'", (user,))}
-        hosting = {r[0] for r in conn.execute("SELECT owner FROM hosts WHERE session_id IS NOT NULL")}
+        hosting = dict(conn.execute("SELECT owner, session_id FROM hosts WHERE session_id IS NOT NULL").fetchall())
     players = [{"name": name, "friend": name in friends, "hosting": name in hosting,
+                # only friends get to see the lobby's id (to watch it); others join through invites or open lobbies
+                "session": hosting[name] if name in friends and name in hosting else None,
                 "incoming": name in incoming, "requested": name in outgoing,
                 "skin": user_skins.get(name, ("", ""))[0]}
                for name in online_users() if name != user]
@@ -837,10 +843,12 @@ class MultiplayerSession:
     MAX_SCORE_STEP = 40
     SKIN_COOLDOWN = 2.0
 
-    def __init__(self, session_id: str, owner: str, admin_key: str):
+    def __init__(self, session_id: str, owner: str, admin_key: str, public: bool = True):
         self.session_id = session_id
         self.owner = owner
         self.admin_key = admin_key
+        self.public = public                   # listed under "Open lobbies"; private ones need a code, link or invite
+        self.spectators: set = set()           # watch-only sockets: get everything broadcast, count as nobody
         self.current_seed = int(time.time() * 1000)
         self.connections: dict = {}
         self.players: dict[str, dict] = {}
@@ -875,14 +883,18 @@ class MultiplayerSession:
                 if self.connections and (self.dirty or t - self.last_broadcast > 2.0):
                     self.dirty = False
                     self.last_broadcast = t
-                    await self.broadcast({"type": "state_update", "mode": self.mode,
+                    await self.broadcast({"type": "state_update", "mode": self.mode, "public": self.public,
                                           "players": list(self.players.values())})
         finally:
             self.running = False
             close_session(self.session_id)
 
+    def audience(self, exclude=None) -> list:
+        """Everyone who hears broadcasts: the players, then the spectators."""
+        return [ws for ws in [*self.connections, *self.spectators] if ws is not exclude]
+
     async def broadcast(self, packet: dict) -> None:
-        for websocket in list(self.connections):
+        for websocket in self.audience():
             try:
                 await websocket.send_json(packet)
             except Exception:
@@ -907,7 +919,37 @@ class MultiplayerSession:
         self.dirty = True
         return player_id
 
+    def add_spectator(self, websocket) -> bool:
+        if len(self.spectators) >= MAX_SPECTATORS:
+            return False
+        self.spectators.add(websocket)
+        return True
+
+    def in_progress(self) -> bool:
+        """A round is running right now, so somebody arriving now can't just start playing with everyone."""
+        if self.mode == "oil":
+            return self.join_dist() is not None
+        return any(p["in_round"] and p["alive"] for p in self.players.values())
+
+    def join_dist(self) -> Optional[float]:
+        """Rising Oil: the height a latecomer starts at, the average of the potatoes still climbing."""
+        if self.mode != "oil" or not self.contenders:
+            return None
+        heights = [p["dist"] for pid, p in self.players.items() if pid in self.contenders and p["alive"]]
+        return sum(heights) / len(heights) if heights else None
+
+    def admit_late(self, player_id: str, height: float) -> None:
+        """Put somebody who arrived during a Rising Oil round into it, at ``height``."""
+        player = self.players.get(player_id)
+        if player is None:
+            return
+        score = max(0, int(height // oil.PX_PER_METRE) - LATE_JOIN_SCORE_SLACK)
+        player.update(in_round=True, alive=True, ready=False, dist=height, score=score)
+        self.contenders.add(player_id)
+        self.dirty = True
+
     def remove_player(self, websocket) -> None:
+        self.spectators.discard(websocket)
         player_id = self.connections.pop(websocket, None)
         self.packet_times.pop(websocket, None)
         if player_id is not None:
@@ -961,6 +1003,9 @@ class MultiplayerSession:
                 self.mode, self.contenders, self.match_over, self.dirty = mode, set(), False, True
                 for other in self.players.values():
                     other["wins"] = 0
+        elif kind == "admin_public" and player["is_admin"]:
+            self.public = bool(packet.get("public", True))
+            self.dirty = True
         elif kind == "sabotage":
             await self._sabotage(websocket, player, packet.get("kind"))
         elif kind == "admin_start" and player["is_admin"]:
@@ -1019,12 +1064,11 @@ class MultiplayerSession:
             return
         self.skin_times[player_id] = now
         self.skins[player_id] = data
-        for other_socket in list(self.connections):
-            if other_socket is not websocket:
-                try:
-                    await self.send(other_socket, {"type": "skin", "id": player_id, "data": data})
-                except Exception:
-                    self.remove_player(other_socket)
+        for other_socket in self.audience(exclude=websocket):
+            try:
+                await self.send(other_socket, {"type": "skin", "id": player_id, "data": data})
+            except Exception:
+                self.remove_player(other_socket)
 
     def _apply_update(self, player: dict, packet: dict) -> None:
         x = _finite(packet.get("x"), 0, sim.WIDTH)
@@ -1078,6 +1122,7 @@ class SessionIn(BaseModel):
     owner: str = Field(max_length=64)
     host_name: str = Field(max_length=64)
     description: Optional[str] = Field(default="Skakavi Krompir host", max_length=120)
+    public: bool = True
 
 
 class SessionEnd(BaseModel):
@@ -1107,10 +1152,26 @@ async def create_multiplayer_session(body: SessionIn, request: Request, user: Op
                 "updated_at = excluded.updated_at, session_id = excluded.session_id",
                 (user, body.host_name.strip()[:64] or f"{user}'s host", body.description, now(), session_id))
 
-    session = MultiplayerSession(session_id, owner, admin_key)
+    session = MultiplayerSession(session_id, owner, admin_key, public=body.public)
     session.task = asyncio.create_task(session.run())
     multiplayer_sessions[session_id] = session
     return {"session_id": session_id, "admin_key": admin_key}
+
+
+@app.get("/lobbies/open")
+def open_lobbies(request: Request):
+    """Public lobbies that somebody can join right now (no account needed), fullest first."""
+    if not lobby_list_limiter.allow(client_ip(request)):
+        raise HTTPException(status_code=429, detail="Too many requests")
+    rows: list[dict] = []
+    for session in multiplayer_sessions.values():
+        count = len(session.connections)
+        if session.running and session.public and 0 < count < MAX_PLAYERS_PER_SESSION:
+            rows.append({"session_id": session.session_id, "host": session.owner, "players": count,
+                         "max_players": MAX_PLAYERS_PER_SESSION, "mode": session.mode,
+                         "in_progress": session.in_progress()})
+    rows.sort(key=lambda row: (-int(row["players"]), str(row["host"]).lower()))
+    return rows
 
 
 @app.post("/multiplayer/sessions/end")
@@ -1123,19 +1184,42 @@ def end_multiplayer_session(body: SessionEnd):
 
 
 @app.websocket("/multiplayer/ws/{session_id}")
-async def multiplayer_websocket(websocket: WebSocket, session_id: str):
+async def multiplayer_websocket(websocket: WebSocket, session_id: str, spectate: int = 0):
     session = multiplayer_sessions.get(session_id)
     if not session or not session.running:
         await websocket.close(code=1008)
         return
     await websocket.accept()
+    if spectate:  # a watcher: gets the welcome packet, everyone's potatoes and every broadcast, and sends nothing
+        if not session.add_spectator(websocket):
+            await websocket.close(code=1013)
+            return
+        await session.send(websocket, {"type": "welcome", "id": str(uuid.uuid4()), "seed": session.current_seed,
+                                        "round": session.round_id, "protocol": MP_PROTOCOL, "mode": session.mode,
+                                        "spectator": True, "in_progress": session.in_progress()})
+        try:
+            for other_id, data in list(session.skins.items()):
+                await session.send(websocket, {"type": "skin", "id": other_id, "data": data})
+            while True:
+                await websocket.receive_text()  # nothing a watcher says matters; this just notices the disconnect
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        except Exception:
+            pass
+        finally:
+            session.remove_player(websocket)
+        return
+    join_height = session.join_dist()   # Rising Oil: arrive in the middle of the round, at the average height
+    in_progress = session.in_progress()
     player_id = session.add_player(websocket)
     if player_id is None:
         await websocket.close(code=1013)
         return
+    if join_height is not None:
+        session.admit_late(player_id, join_height)
     await session.send(websocket, {"type": "welcome", "id": player_id, "seed": session.current_seed,
                                     "round": session.round_id, "protocol": MP_PROTOCOL,
-                                    "mode": session.mode})
+                                    "mode": session.mode, "in_progress": in_progress, "join_dist": join_height})
     try:
         while True:
             text = await websocket.receive_text()
@@ -1185,4 +1269,4 @@ def latest_release():
 @app.get("/health")
 def health():
     return {"status": "ok", "sessions": len(multiplayer_sessions), "sim_version": SIM_VERSION,
-            "mp_protocol": MP_PROTOCOL}
+            "mp_protocol": MP_PROTOCOL, "web_url": WEB_URL}

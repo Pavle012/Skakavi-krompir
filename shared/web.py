@@ -241,6 +241,22 @@ def origin() -> str:
     return str(_window().location.origin)
 
 
+def location_hash() -> str:
+    """The part of the page address after ``#`` (an invite link carries ``join=<lobby id>`` there)."""
+    try:
+        return str(_window().location.hash).lstrip("#")
+    except (AttributeError, TypeError):
+        return ""
+
+
+def clear_location_hash() -> None:
+    """Drop the ``#...`` from the address so a reload does not join the same lobby again."""
+    try:
+        _window().history.replaceState(None, "", _window().location.pathname + _window().location.search)
+    except (AttributeError, TypeError):
+        pass
+
+
 def window_size() -> tuple[int, int]:
     w, h = str(js().size()).split("x")
     return int(w), int(h)

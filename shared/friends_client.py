@@ -10,6 +10,7 @@ import binascii
 import hashlib
 import json
 import os
+import re
 import urllib.parse
 from typing import Any, Optional
 
@@ -278,10 +279,11 @@ def respond_game_invite(invite_id: int, accept: bool) -> Optional[str]:
 # ---------------------------------------------------------------------------
 # Multiplayer sessions
 # ---------------------------------------------------------------------------
-def create_multiplayer_session(owner: str, host_name: str, description: str = "Skakavi Krompir host") -> Optional[dict]:
-    """Create a lobby; returns ``{"session_id", "admin_key"}`` or ``None``."""
+def create_multiplayer_session(owner: str, host_name: str, description: str = "Skakavi Krompir host",
+                               public: bool = True) -> Optional[dict]:
+    """Create a lobby (``public`` ones are listed under open lobbies); returns ``{"session_id", "admin_key"}`` or ``None``."""
     status, data = _request("POST", "/multiplayer/sessions",
-                            {"owner": owner, "host_name": host_name, "description": description})
+                            {"owner": owner, "host_name": host_name, "description": description, "public": public})
     return data if status == 200 and isinstance(data, dict) else None
 
 
@@ -289,10 +291,48 @@ def end_multiplayer_session(session_id: str, admin_key: str) -> bool:
     return _ok("POST", "/multiplayer/sessions/end", {"session_id": session_id, "admin_key": admin_key})
 
 
-def multiplayer_websocket_url(session_id: str) -> str:
+def list_open_lobbies() -> list[dict]:
+    """Public lobbies anybody can join (no account needed), fullest first."""
+    return _list("/lobbies/open")
+
+
+_web_url: Optional[str] = None
+
+
+def web_url() -> str:
+    """Where the browser version lives (empty when the server doesn't say); in the browser that is simply this page."""
+    global _web_url
+    if web.IS_WEB:
+        return web.origin().rstrip("/")
+    if _web_url is None:
+        status, data = _request("GET", "/health")
+        if status != 200 or not isinstance(data, dict):
+            return ""  # unreachable: ask again next time
+        _web_url = str(data.get("web_url") or "").rstrip("/")
+    return _web_url
+
+
+JOIN_KEY = "join="
+
+
+def invite_link(session_id: str) -> str:
+    """A link that opens the browser version and joins the lobby; empty if there is no browser version to point to."""
+    base = web_url()
+    return f"{base}/#{JOIN_KEY}{session_id}" if base else ""
+
+
+def parse_join_code(text: str) -> str:
+    """The lobby id in what somebody pasted: a plain code, or an invite link (``...#join=<id>``)."""
+    text = (text or "").strip()
+    if JOIN_KEY in text:
+        text = text.split(JOIN_KEY, 1)[1]
+    return re.split(r"[\s&#?/]", text, maxsplit=1)[0]
+
+
+def multiplayer_websocket_url(session_id: str, spectate: bool = False) -> str:
     base_url = DIRECTORY_URL.rstrip("/")
     if base_url.startswith("https://"):
         base_url = "wss://" + base_url[len("https://"):]
     elif base_url.startswith("http://"):
         base_url = "ws://" + base_url[len("http://"):]
-    return f"{base_url}/multiplayer/ws/{session_id}"
+    return f"{base_url}/multiplayer/ws/{session_id}" + ("?spectate=1" if spectate else "")

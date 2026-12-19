@@ -119,6 +119,9 @@ def _copy_to_clipboard(text: str) -> bool:
     return False
 
 
+copy_to_clipboard = _copy_to_clipboard  # also used by the lobby's "copy invite link"
+
+
 async def start() -> Optional[tuple[str, dict]]:
     """Replay picker. Returns ``("watch" | "race", replay_data)`` or ``None``."""
     replays_list, skipped = list_replays()

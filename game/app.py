@@ -58,11 +58,14 @@ class RunSetup:
     day: Optional[str] = None
     multiplayer: bool = False
     oil: bool = False
+    spectate: bool = False          # multiplayer: watch the round instead of playing it (watchers, and late joiners)
+    start_height: float = 0.0       # Rising Oil: arrive in a round that is already running, at this height
 
 
 class App:
     def __init__(self):
         self.name = "Unnamed"
+        self.pending_join: Optional[str] = None   # lobby id from an invite link (browser)
         self.clock = pygame.time.Clock()
         self.discord = DiscordPresence(enabled=False)
         self.controls: Optional[controls.Controls] = None
@@ -113,7 +116,11 @@ class App:
         if name and login.get("token") and not await loading.run(
                 friends_client.restore_session, login.get("username", ""), message=t("loading.signing_in")):
             name = None  # the server no longer accepts the saved login
-        self.name = name or await namecheck.getname()
+        link = friends_client.parse_join_code(web.location_hash()) if web.IS_WEB and friends_client.JOIN_KEY in web.location_hash() else ""
+        if link:
+            self.pending_join = link
+            web.clear_location_hash()  # so reloading the page does not join again
+        self.name = name or await namecheck.getname()  # for an invite link this asks for the name to join with
         await menus.sync_cloud(self) if friends_client.is_signed_in() else self.load_profile()
 
         self.discord = DiscordPresence(enabled=settings.get("discord_rich_presence") and not web.IS_WEB)
@@ -238,7 +245,10 @@ class App:
 
     async def _main_loop(self) -> None:
         while True:
-            res = await self.main_menu()
+            if self.pending_join:  # opened through an invite link: straight into that lobby
+                res, self.pending_join = ("invite_join", self.pending_join), None
+            else:
+                res = await self.main_menu()
             if res == "exit":
                 return
             setup = await self._setup_from_menu(res)
@@ -267,6 +277,10 @@ class App:
             if await menus.join_session(self, res[1]) == "start":
                 return self._multiplayer_setup()
             return None
+        if isinstance(res, tuple) and res[0] == "spectate":
+            if await menus.watch_session(self, res[1]) == "start":
+                return self._multiplayer_setup()
+            return None
         if isinstance(res, tuple) and res[0] == "host_invite":
             if await menus.host_and_invite(self, res[1]) == "start":
                 return self._multiplayer_setup()
@@ -280,16 +294,22 @@ class App:
         return None
 
     def _multiplayer_setup(self) -> RunSetup:
-        seed = self.mp_client.current_seed if self.mp_client and self.mp_client.current_seed is not None \
-            else self._new_seed()
-        oil = bool(self.mp_client and self.mp_client.mode == "oil")
-        return RunSetup(sim.RunConfig.standard(seed), multiplayer=True, oil=oil)
+        client = self.mp_client
+        seed = client.current_seed if client and client.current_seed is not None else self._new_seed()
+        oil = bool(client and client.mode == "oil")
+        late, height = client.take_late_join() if client else (False, None)
+        watch = bool(client and client.spectator)
+        if late and not watch and not oil:
+            watch = True    # a round is running: watch it until somebody dies and the next one starts
+        start = float(height or 0.0) if late and oil and not watch else 0.0
+        return RunSetup(sim.RunConfig.standard(seed), multiplayer=True, oil=oil, spectate=watch, start_height=start)
 
     async def play(self, setup: RunSetup) -> str:
         """Run (and restart) games until the player returns to the menu or quits."""
         while True:
             if setup.oil:
-                outcome = await oilmode.play(self, setup.cfg.seed, multiplayer=setup.multiplayer, day=setup.day)
+                outcome = await oilmode.play(self, setup.cfg.seed, multiplayer=setup.multiplayer, day=setup.day,
+                                             start_height=setup.start_height, spectate=setup.spectate)
             else:
                 outcome = await self.run_once(setup)
             if outcome == "restart":
@@ -589,9 +609,10 @@ class App:
         tumble: Optional[deathfx.DeathTumble] = None
         celebration: Optional[fx.RecordCelebration] = None
         record_kind: Optional[str] = None
-        dying = False
-        spectating = False          # multiplayer: after the death animation you watch the others
-        spec_run: Optional[sim.Run] = None
+        watch_only = mp and setup.spectate   # a watcher, or somebody who arrived while a round was running
+        dying = watch_only
+        spectating = watch_only     # multiplayer: after the death animation you watch the others
+        spec_run: Optional[sim.Run] = sim.Run(cfg, self.powerup_types) if watch_only else None
         spec_target: Optional[str] = None
         spec_hits = mpview.Hits()
         acc = 0.0
@@ -704,20 +725,21 @@ class App:
                 spec_run.pipes_passed, spec_run.bonus_points = int(target["score"]), 0
             draw_scene(render.View(
                 run=spec_run, alpha=1.0, sprites=self.sprites, pipe_color=pipe_color,
-                mode_label=t("mp.spectating", name=target["name"]) if target else t("mp.nobody_alive"),
+                mode_label=t("mp.spectating", name=target["name"]) if target
+                else t("mp.waiting_round" if client.spectator else "mp.nobody_alive"),
                 remotes=remote_players(spec_target), hide_potato=True, time=time.perf_counter() - started_at))
             canvas = display.canvas()
             oy = display.field_offset(canvas.get_height())
             mouse = display.mouse_pos()
             me = next((r for r in roster if r["is_you"]), {})
-            status = [t("lose.score", points=run.points)]
+            status = [] if client.spectator else [t("lose.score", points=run.points)]
             if len(ids) > 1:
                 status.append(t("mp.switch_hint"))
             hits = mpview.Hits()
             mpview.draw_player_list(canvas, roster, oy, mouse=mouse, can_kick=client.is_admin, selectable=True,
                                     followed_id=spec_target, hits=hits)
             mpview.draw_spectator_panel(canvas, oy, status=status, my_ready=bool(me.get("ready")),
-                                        is_host=client.is_admin, mouse=mouse, hits=hits)
+                                        is_host=client.is_admin, mouse=mouse, hits=hits, watcher=client.spectator)
             spec_hits = hits
 
         def build_view(alpha: float) -> render.View:

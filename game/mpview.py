@@ -174,11 +174,15 @@ def draw_player_list(screen: pygame.Surface, rows: list[dict], oy: int, *, mouse
 
 
 def draw_spectator_panel(screen: pygame.Surface, oy: int, *, status: list[str], my_ready: bool, is_host: bool,
-                         mouse=(-1, -1), hits: Optional[Hits] = None) -> Hits:
-    """The small menu in the bottom-left corner shown while you are dead: Ready up, (host) Start now, Leave."""
+                         mouse=(-1, -1), hits: Optional[Hits] = None, watcher: bool = False) -> Hits:
+    """The small menu in the bottom-left corner shown while you are dead: Ready up, (host) Start now, Leave.
+
+    A ``watcher`` (somebody only watching the lobby, not in it) gets just Leave.
+    """
     hits = hits if hits is not None else Hits()
-    buttons = [("ready", t("mp.unready") if my_ready else t("lose.ready"),
-                (230, 126, 34) if my_ready else (46, 204, 113), (211, 84, 0) if my_ready else (39, 174, 96))]
+    buttons = [] if watcher else [("ready", t("mp.unready") if my_ready else t("lose.ready"),
+                                   (230, 126, 34) if my_ready else (46, 204, 113),
+                                   (211, 84, 0) if my_ready else (39, 174, 96))]
     if is_host:
         buttons.append(("start", t("mp.start_now"), (52, 152, 219), (41, 128, 185)))
     buttons.append(("leave", t("lose.stop_server") if is_host else t("pause.main_menu"), (231, 76, 60), (192, 57, 43)))

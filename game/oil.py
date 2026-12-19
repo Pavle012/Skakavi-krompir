@@ -93,10 +93,11 @@ class Events:
 
 
 class Climb:
-    def __init__(self, seed: int):
+    def __init__(self, seed: int, start_y: float = 0.0):
+        """``start_y`` > 0: arrive in a round that is already running, on the platform at or just below that height."""
         self.seed = seed
         self.level = Level(seed)
-        self.level.ensure(1200)
+        self.level.ensure(max(1200.0, start_y + 1200))
         self.x, self.y = WIDTH / 2, 0.0
         self.vx = self.vy = 0.0
         self.ground: Optional[Platform] = self.level.platforms[0]
@@ -112,6 +113,13 @@ class Climb:
         self.grease = 0
         self.crumbling: dict[int, int] = {}   # platform index -> step it was first stood on
         self.taken: set[int] = set()
+        if start_y > 0:
+            start = max((p for p in self.level.platforms if p.y <= start_y), key=lambda p: p.y)
+            self.x, self.y, self.ground = start.center(0), start.y, start
+            self.best = self.y
+            self.oil = self.y + OIL_START
+            self.steps = OIL_DELAY   # the others have been climbing for a while: the oil is already rising
+            self.taken.update(p.index for p in self.level.platforms if p.y <= self.y)  # no pickups below us
 
     @property
     def score(self) -> int:

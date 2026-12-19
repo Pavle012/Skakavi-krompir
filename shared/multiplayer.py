@@ -42,10 +42,11 @@ class SessionHost:
         self.admin_key: Optional[str] = None
         self.running = False
 
-    def start(self, owner: Optional[str] = None, host_name: Optional[str] = None, description: Optional[str] = None) -> bool:
+    def start(self, owner: Optional[str] = None, host_name: Optional[str] = None, description: Optional[str] = None,
+              public: bool = True) -> bool:
         session = friends_client.create_multiplayer_session(
             owner or self.admin_name, host_name or f"{self.admin_name}'s host",
-            description or "Skakavi Krompir host",
+            description or "Skakavi Krompir host", public=public,
         )
         if not session:
             print("[Host] Failed to create multiplayer session")
@@ -63,10 +64,11 @@ class SessionHost:
 
 
 class GameClient:
-    def __init__(self, session_id: str, name: str, admin_key: Optional[str] = None):
+    def __init__(self, session_id: str, name: str, admin_key: Optional[str] = None, spectator: bool = False):
         self.session_id = session_id
         self.name = name
         self.admin_key = admin_key
+        self.spectator = spectator                 # watch only: not a player, sends nothing (needs server protocol 4)
         self.socket = None
         self.running = False
 
@@ -82,6 +84,9 @@ class GameClient:
         # Event flags polled by the main thread
         self.should_start_game = False
         self.mode = "classic"                      # "classic" or "oil", chosen by the host
+        self.public = True                         # listed under open lobbies (the host can switch it)
+        self.late_join = False                     # we arrived while a round was running (see take_late_join)
+        self.join_dist: Optional[float] = None     # Rising Oil: the height to start at when arriving late
         self.round_result: Optional[dict] = None   # Rising Oil: {"winner": id, "match": bool}
         self.attacks: list[str] = []               # sabotage the others sent us
         self.was_kicked = False
@@ -91,18 +96,19 @@ class GameClient:
 
     def connect(self) -> bool:
         try:
-            url = friends_client.multiplayer_websocket_url(self.session_id)
+            url = friends_client.multiplayer_websocket_url(self.session_id, spectate=self.spectator)
             self.socket = web.BrowserSocket(url) if web.IS_WEB else wsclient.create_connection(url, timeout=5)
             self.running = True
             if web.IS_WEB:
                 self._listener = asyncio.create_task(self.listen_async())
             else:
                 threading.Thread(target=self.listen_loop, daemon=True).start()
-            join = {"type": "join", "name": self.name}
-            if self.admin_key:
-                join["admin_key"] = self.admin_key
-            self.send(join)
-            self.send_skin()
+            if not self.spectator:
+                join = {"type": "join", "name": self.name}
+                if self.admin_key:
+                    join["admin_key"] = self.admin_key
+                self.send(join)
+                self.send_skin()
             return True
         except Exception as exc:
             print(f"[Client] Connection failed: {exc}")
@@ -149,8 +155,19 @@ class GameClient:
             self.round_id = packet.get("round", 0)
             self.server_protocol = packet.get("protocol", 1)
             self.mode = packet.get("mode", "classic")
+            if self.spectator and not packet.get("spectator"):
+                # an older server would make us a player; leave before anyone notices
+                self.last_error = "server too old to spectate"
+                self.connection_error = True
+                self.disconnect()
+                return
+            if packet.get("in_progress") and (self.spectator or not self.admin_key):
+                self.late_join = True
+                self.join_dist = packet.get("join_dist")
+                self.should_start_game = True  # straight into the round that is running
         elif p_type == "state_update":
             self.mode = packet.get("mode", self.mode)
+            self.public = bool(packet.get("public", self.public))
             active_ids = []
             for p in packet.get("players", []):
                 p_id = p["id"]
@@ -210,10 +227,16 @@ class GameClient:
     def is_admin(self) -> bool:
         return bool(self.admin_key)
 
+    def take_late_join(self) -> tuple[bool, Optional[float]]:
+        """``(arrived mid-round, Rising Oil start height)``, reported once: the next call says no."""
+        late, height = self.late_join, self.join_dist
+        self.late_join, self.join_dist = False, None
+        return late, height
+
     def roster(self) -> list[dict]:
         """Everyone in the lobby (yourself first) as rows with a ``state`` of lobby/alive/dead/ready."""
         rows = []
-        if self.client_id:
+        if self.client_id and not self.spectator:
             me = {"alive": True, "ready": False, "in_round": False, "score": 0, "is_admin": self.is_admin}
             me.update(self.self_state)
             rows.append({**me, "id": self.client_id, "name": self.name, "is_you": True})
@@ -224,6 +247,8 @@ class GameClient:
         return rows
 
     def send_update(self, x, y, rot, alive, score, dist=None, force: bool = False) -> None:
+        if self.spectator:
+            return
         now = time.monotonic()
         if not force and now - self._last_send < SEND_INTERVAL:
             return
@@ -235,11 +260,16 @@ class GameClient:
         self.send(packet)
 
     def send_skin(self) -> None:
-        if self.skin_png and len(self.skin_png) <= MAX_SKIN_BYTES:
+        if not self.spectator and self.skin_png and len(self.skin_png) <= MAX_SKIN_BYTES:
             self.send({"type": "skin", "data": base64.b64encode(self.skin_png).decode("ascii")})
 
     def send_ready(self, ready_state: bool) -> None:
+        if self.spectator:
+            return
         self.send({"type": "ready", "ready": ready_state})
+
+    def admin_public(self, public: bool) -> None:
+        self.send({"type": "admin_public", "public": bool(public)})
 
     def admin_mode(self, mode: str) -> None:
         self.send({"type": "admin_mode", "mode": mode})
