@@ -7,7 +7,7 @@ import math
 
 import pygame
 
-from game import controls, display, gfx, menus, mpview, oil, pygame_ui, records, settings, sim
+from game import controls, display, gfx, menus, mpview, oil, oilfx, pygame_ui, records, settings, sim
 from game.i18n import t
 from shared import web
 
@@ -15,6 +15,7 @@ COLORS = {"normal": (196, 168, 120), "crumble": (150, 105, 80), "butter": (255, 
           "bouncy": (100, 210, 130), "moving": (120, 170, 235)}
 PICKUPS = {"rocket": ((255, 110, 60), "^"), "shield": ((80, 220, 255), "O"), "sabotage": ((200, 90, 230), "!")}
 INK_SECONDS = 3.0
+DEATH_SPLASH = 1.3   # seconds of splash and sizzle before the solo "Fried!" screen
 
 
 def _text(surface, text, size, color, center):
@@ -46,6 +47,9 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
     notice, jump_latch, over, follow = "", False, "", None
     hits = mpview.Hits()
     best = records.best("RisingOil", "Normal", day)
+    effects = oilfx.OilFX()          # looks only: its own random numbers, nothing it does reaches the simulation
+    rocketing = False
+    dead_for = 0.0                   # solo: how long the splash plays before the "Fried!" screen
     if client:
         client.round_result = None
         client.attacks.clear()
@@ -65,6 +69,8 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
         await asyncio.sleep(0)
         watching = bool(client) and (climb.dead or bool(over))
         canvas = display.canvas()
+        w_now, h_now = canvas.get_size()
+        ox_now = (w_now - int(oil.WIDTH)) // 2   # where the fryer is while the potato climbs (the camera follows it)
         buttons = _buttons(canvas)
         paused = False
 
@@ -158,6 +164,7 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
                 kind = client.attacks.pop(0)
                 if not climb.dead and not over:
                     climb.attacked(kind)
+                    effects.attacked(kind, ox_now + climb.x, h_now * 0.62, h_now * 0.62 - (climb.oil - climb.y))
                     say(t(f"oil.hit_{kind}"))
                     if kind == "ink":
                         ink = INK_SECONDS
@@ -173,24 +180,37 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
             leader = max((p["curr_dist"] for p in others.values()), default=0.0)
             while acc >= oil.STEP and not climb.dead:
                 acc -= oil.STEP
+                was_grounded, fall, had_shield = climb.ground is not None, climb.vy, climb.shield
                 ev = climb.step(move, jump_latch, leader)
                 jump_latch = False
+                feet = (ox_now + climb.x, h_now * 0.62)
                 if ev.jumped:
                     app.play_sound("jump")
+                    effects.jump(*feet)
+                elif climb.ground is not None and not was_grounded and fall < -3:
+                    effects.land(*feet, -fall)
                 if ev.pickup:
                     app.play_sound("powerup")
                     say(t(f"oil.got_{ev.pickup}"))
+                    effects.pickup(feet[0], feet[1] - 24, ev.pickup)
+                    rocketing = ev.pickup == "rocket"
                 if ev.attack and client:
                     client.send_sabotage(ev.attack)
+                    effects.sabotage_sent(feet[0], feet[1] - 24)
+                if had_shield and not climb.shield and not climb.dead:
+                    effects.shield_saved(feet[0], h_now * 0.62 - (climb.oil - climb.y))
                 if ev.died:
                     app.play_sound("death")
+                    effects.death(feet[0], h_now * 0.62 - (climb.oil - climb.y))
                     if not client:
                         records.add(climb.score, app.name, "RisingOil", "Normal", day)
             if client:
                 client.send_update(climb.x, 0, 0, not climb.dead, climb.score, dist=max(0.0, climb.y),
                                    force=climb.dead)
 
-        if climb.dead and not client:
+        if climb.dead:
+            dead_for += dt
+        if climb.dead and not client and dead_for >= DEATH_SPLASH:
             choice = await menus.run_overlay(
                 t("oil.fried"), [t("oil.height", m=climb.score), t("hud.best", pb=max(best, climb.score))], [
                     menus.button(t("replay.again"), pygame_ui.BTN_GREEN, lambda: "restart"),
@@ -219,8 +239,7 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
 
         canvas.fill((28, 24, 34))
         gfx.rect(canvas, (52, 44, 58), (ox, 0, int(oil.WIDTH), h))
-        for x in (ox - 12, ox + int(oil.WIDTH)):
-            gfx.rect(canvas, (120, 125, 140), (x, 0, 12, h))
+        effects.draw_walls(canvas, ox, oil.WIDTH, cam_y, h)
 
         climb.level.ensure(cam_y + h)
         for p in climb.level.platforms:
@@ -249,11 +268,17 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
 
         # your own oil (while watching someone else it is not their oil, so it is hidden)
         surface_y = sy(climb.oil)
-        if watched is None and surface_y < h:
-            wave = [(x, surface_y + math.sin(x * 0.04 + pygame.time.get_ticks() * 0.005) * 6)
-                    for x in range(ox, ox + int(oil.WIDTH) + 1, 20)]
-            gfx.polygon(canvas, (240, 165, 25), wave + [(ox + oil.WIDTH, h), (ox, h)])
-            gfx.lines(canvas, (255, 225, 110), False, wave, 4)
+        left, right = float(ox), float(ox + int(oil.WIDTH))
+        feet_now = None if climb.dead or watched is not None else (ox + climb.x, float(sy(climb.y)))
+        effects.update(dt, surface_y=surface_y if watched is None else None, left=left, right=right, h=h,
+                       player=feet_now, rocketing=rocketing and climb.vy > 6)
+        if climb.vy <= 6:
+            rocketing = False
+        if watched is None:
+            effects.draw_oil(canvas, surface_y, left, right)
+        effects.draw_particles(canvas, surface_y if watched is None else None)
+        if watched is None:
+            effects.draw_glow(canvas, surface_y, left, right)
 
         if ink > 0:
             layer = gfx.surface((w, h), pygame.SRCALPHA)

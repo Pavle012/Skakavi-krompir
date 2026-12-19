@@ -102,6 +102,17 @@ Point your reverse proxy or tunnel at that port. The browser downloads the Pytho
 The web version also has a *Get desktop app* button that lists the latest release (the server asks GitHub and
 caches the answer).
 
+## Multiplayer lobbies
+
+- **Open lobbies**: *Multiplayer > Quick Play* joins the best public lobby, *Open Lobbies* lists them all. Hosts can flip
+  their lobby between *Open* and *Private* in the lobby screen (lobbies created by inviting a friend start private).
+  Someone who joins while a round is running watches it until the next one (Rising Oil: they climb in at the average height
+  of the others).
+- **Invite links**: *Copy invite link* in the lobby gives a link that opens the browser version straight into that lobby
+  (it asks for a name first, no account needed). *Join with Code* also accepts a pasted link.
+- **Watching**: a friend who is hosting has a *Watch* button on their potato in the main menu, in the online players list
+  and in *Friends' Games*. Watchers are not players: they see the round from an alive player's view and change nothing.
+
 ## Discord Rich Presence
 
 The desktop build can show your current menu, game mode, score, replay or multiplayer-lobby status in Discord via
@@ -117,7 +128,9 @@ pip install -r requirements.txt -r requirements-server.txt
 uvicorn server:app --host 0.0.0.0 --port 8000
 ```
 
-Set `SKAKAVI_DB` to change the SQLite path (default `scores.db`). Existing plaintext passwords are hashed
+Set `SKAKAVI_DB` to change the SQLite path (default `scores.db`). Set `SKAKAVI_WEB_URL` to the public address of the
+browser version (for example `https://play.example.com`) so that desktop players can copy invite links to it; without it the
+lobby code is copied instead. Existing plaintext passwords are hashed
 automatically on startup; old unverified leaderboard rows are kept but hidden.
 
 **The server must run from a full checkout** (it imports `game/sim.py`), not from a copied `server.py`.
