@@ -5,7 +5,7 @@ import sys
 
 import pygame
 
-from game import display, fx, gfx, pygame_ui, settings
+from game import display, fx, gfx, loading, pygame_ui, settings
 from game.i18n import t
 from shared import friends_client, web
 
@@ -83,17 +83,18 @@ async def _getname() -> str:
         else:
             remember = not remember
 
-    def submit() -> str | None:
+    async def submit() -> str | None:
         nonlocal error, confirm_create
         name = text.strip() or "Unnamed"
         if online:
             if not password:
                 error = t("name.err_need_password")
                 return None
+            wait = t("loading.signing_in")
             if confirm_create:
-                result = friends_client.register(name, password)
+                result = await loading.run(friends_client.register, name, password, message=wait)
             else:
-                result = friends_client.login(name, password)
+                result = await loading.run(friends_client.login, name, password, message=wait)
                 if result == friends_client.AUTH_UNKNOWN:
                     confirm_create = True
                     error = t("name.confirm_create")
@@ -199,7 +200,7 @@ async def _getname() -> str:
                     elif focus == "exit":
                         _quit()
                     else:
-                        result = submit()
+                        result = await submit()
                         if result:
                             return result
                 elif key == pygame.K_ESCAPE:
@@ -243,7 +244,7 @@ async def _getname() -> str:
                                                  t("common.ok"), t("common.cancel"))
                         text, confirm_create = text if typed is None else typed, False
                 elif save_rect.collidepoint(event.pos):
-                    result = submit()
+                    result = await submit()
                     if result:
                         return result
                 elif exit_rect.collidepoint(event.pos):

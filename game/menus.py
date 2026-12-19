@@ -10,7 +10,7 @@ from typing import Optional
 
 import pygame
 
-from game import cloud, display, fx, gfx, pygame_ui, social
+from game import cloud, display, fx, gfx, loading, pygame_ui, social
 from game.i18n import t
 from game.pygame_ui import BTN_BLUE, BTN_GOLD, BTN_GREEN, BTN_ORANGE, BTN_PURPLE, BTN_RED
 from shared import friends_client, multiplayer, web
@@ -225,14 +225,15 @@ async def ensure_signed_in(app) -> bool:
     password = await pygame_ui.draw_text_input(t("account.title"), t("name.password"), password=True)
     if not password:
         return False
-    result = friends_client.login(username.strip(), password)
+    wait = t("loading.signing_in")
+    result = await loading.run(friends_client.login, username.strip(), password, message=wait)
     if result == friends_client.AUTH_UNKNOWN:
         confirm = await run_overlay(t("account.title"), [t("account.create_q", name=username.strip())], [
             button(t("account.create"), BTN_GREEN, lambda: "yes"), button(t("common.cancel"), BTN_RED, lambda: "no")],
             on_esc=lambda: "no")
         if confirm != "yes":
             return False
-        result = friends_client.register(username.strip(), password)
+        result = await loading.run(friends_client.register, username.strip(), password, message=wait)
     if result != friends_client.AUTH_OK:
         await message(t("account.title"), [t("name.err_server") if result == friends_client.AUTH_ERROR else t("account.failed")],
                 error=True)
@@ -246,7 +247,7 @@ async def ensure_signed_in(app) -> bool:
 
 async def sync_cloud(app) -> None:
     """Download the account's saved data and apply it; offer to retry while the server is unreachable."""
-    while friends_client.is_signed_in() and not cloud.pull():
+    while friends_client.is_signed_in() and not await loading.run(cloud.pull, message=t("loading.cloud")):
         choice = await run_overlay(t("account.title"), [t("cloud.failed"), t("cloud.failed2")], [
             button(t("cloud.retry"), BTN_GREEN, lambda: "retry"),
             button(t("cloud.offline"), BTN_RED, lambda: "offline")], on_esc=lambda: "offline")

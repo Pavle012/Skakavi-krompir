@@ -23,6 +23,7 @@ from game import (
     fonts,
     fx,
     gfx,
+    loading,
     menus,
     mpview,
     namecheck,
@@ -109,7 +110,8 @@ class App:
 
         login = friends_client.remembered_login()
         name = login.get("name") or login.get("username")
-        if name and login.get("token") and not friends_client.restore_session(login.get("username", "")):
+        if name and login.get("token") and not await loading.run(
+                friends_client.restore_session, login.get("username", ""), message=t("loading.signing_in")):
             name = None  # the server no longer accepts the saved login
         self.name = name or await namecheck.getname()
         await menus.sync_cloud(self) if friends_client.is_signed_in() else self.load_profile()

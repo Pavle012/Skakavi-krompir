@@ -131,7 +131,7 @@ def _request(method: str, path: str, payload: Optional[dict] = None, params: Opt
     if web.IS_WEB:
         return web.http(method, _url(path), payload, params, headers)
     try:
-        r = requests.request(method, _url(path), json=payload, params=params, headers=headers, timeout=TIMEOUT) # this line takes a while to run, even if the server is up, there should be a loading screen, so FIXME: add a loading screen when this is called, and remove it when the request is done
+        r = requests.request(method, _url(path), json=payload, params=params, headers=headers, timeout=TIMEOUT)  # blocks; slow first-launch callers wrap it in game.loading.run()
     except requests.RequestException:
         return 0, None
     try:
