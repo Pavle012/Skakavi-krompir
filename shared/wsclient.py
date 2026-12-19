@@ -163,7 +163,11 @@ def create_connection(url: str, timeout: float = 5, ssl_context: Optional[ssl.SS
     try:
         sock: socket.socket = socket.create_connection((parsed.hostname, port), timeout=timeout)
         if secure:
-            sock = (ssl_context or ssl.create_default_context()).wrap_socket(sock, server_hostname=parsed.hostname)
+            context = ssl_context
+            if context is None:
+                context = ssl.create_default_context()
+                context.minimum_version = ssl.TLSVersion.TLSv1_2
+            sock = context.wrap_socket(sock, server_hostname=parsed.hostname)
     except (OSError, ssl.SSLError) as exc:
         raise WebSocketError(f"cannot connect to {parsed.hostname}:{port}: {exc}") from exc
 
