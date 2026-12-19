@@ -15,19 +15,11 @@ body:
       label: What happened?
     validations:
       required: true
-  - type: dropdown
+  - type: textarea
     id: version
     attributes:
       label: Version
-      description: What version of Skakavi krompir are you running?
-      options:
-        - 0.1
-        - 1.0
-        - 1.1.0
-        - 1.2.0
-        - alpha
-        - other, specify above
-      default: 3
+      description: What version of Skakavi krompir are you running? You can check by looking at the bottom right of the main menu.
     validations:
       required: true
   - type: checkboxes
@@ -37,6 +29,8 @@ body:
       options:
         - label: Via the compiled binary from the releases page
         - label: Via the source code
+        - label: Via the binary from nightly.link
+        - label: Other (please specify in the "Additional context" section)
   - type: dropdown
     id: browsers
     attributes:
