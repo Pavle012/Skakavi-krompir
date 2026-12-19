@@ -239,6 +239,28 @@ class DrawingTests(unittest.TestCase):
         self.sky.blocked = []
         self.assertIsNone(self.click((1, self.size[1] - 3)))
 
+    def test_potatoes_drift_around_menu_buttons_not_behind_them(self):
+        w, h = self.size
+        button = pygame.Rect(0, 0, 320, 45)
+        button.center = (w // 2, h // 2)
+        self.sky.blocked = [button]
+        zone = button.inflate(social.KEEP_OUT_X, social.KEEP_OUT_Y)  # half the margin: leaves room to ease
+        for f in self.sky.floaters:  # start every potato right on the button
+            f.x, f.base_y = button.centerx, button.centery
+        self.frames(120)
+        for f in self.sky.floaters:
+            self.assertFalse(zone.collidepoint(f.x, f.base_y), (f.name, f.x, f.base_y))
+
+    def test_push_out_of_takes_the_shortest_way_and_leaves_outsiders_alone(self):
+        rect = pygame.Rect(300, 250, 200, 40)
+        x, y, sideways = social.push_out_of(400, 270, rect, 50, 50, (800, 600))
+        self.assertFalse(rect.inflate(100, 100).collidepoint(x, y))
+        self.assertFalse(sideways)  # 20 px from the top edge beats 100 px sideways
+        self.assertEqual(social.push_out_of(100, 100, rect, 50, 50, (800, 600)), (100, 100, False))
+        x, y, sideways = social.push_out_of(260, 270, rect, 50, 50, (800, 600))
+        self.assertTrue(sideways)
+        self.assertLess(x, rect.left)
+
     def test_clicking_your_own_potato_just_hops(self):
         self.settle()
         x, y, _ = self.sky._pos[social.ME]

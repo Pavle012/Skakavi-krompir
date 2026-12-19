@@ -430,7 +430,30 @@ def _draw_icon(screen: pygame.Surface, kind: str, center: tuple[int, int], t_now
 SPRITE_H = 56
 MAX_FLOATERS = 24
 CARD_W, CARD_H = 214, 104
+KEEP_OUT_X, KEEP_OUT_Y = 62, 52  # how far a potato (and its name tag) stays from a menu button
 ME = "\0me"  # key of our own potato (player names can't contain a NUL)
+
+
+def push_out_of(x: float, y: float, rect: pygame.Rect, margin_x: float, margin_y: float,
+                bounds: tuple[int, int]) -> tuple[float, float, bool]:
+    """Move the point (x, y) out of ``rect`` grown by the margins, the shortest way that stays on screen.
+
+    Returns the new position and whether the move was horizontal (so the caller can turn a drifting potato around).
+    A point that is already outside comes back unchanged.
+    """
+    zone = rect.inflate(margin_x * 2, margin_y * 2)
+    if not zone.collidepoint(x, y):
+        return x, y, False
+    w, h = bounds
+    options = [  # (distance, new x, new y, horizontal?)
+        (x - zone.left, zone.left - 1, y, True),
+        (zone.right - x, zone.right + 1, y, True),
+        (y - zone.top, x, zone.top - 1, False),
+        (zone.bottom - y, x, zone.bottom + 1, False),
+    ]
+    fits = [o for o in options if 40 <= o[1] <= w - 40 and 80 <= o[2] <= h - 40]
+    dist, nx, ny, horizontal = min(fits or options, key=lambda o: o[0])
+    return nx, ny, horizontal
 
 
 @dataclass
@@ -502,6 +525,12 @@ class PotatoSky:
             elif f.x > w - 40:
                 f.x, f.vx = w - 40, -abs(f.vx)
             f.base_y = max(80.0, min(low, f.base_y))
+            for rect in self.blocked:  # drift around the menu buttons, never behind them
+                nx, ny, sideways = push_out_of(f.x, f.base_y, rect, KEEP_OUT_X, KEEP_OUT_Y, (w, h))
+                ease = min(1.0, dt * 12)  # ease out, so sliding-in buttons don't make potatoes snap
+                f.x, f.base_y = f.x + (nx - f.x) * ease, f.base_y + (ny - f.base_y) * ease
+                if sideways:
+                    f.vx = -abs(f.vx) if f.x < rect.centerx else abs(f.vx)
             f.bob = math.sin(self.t * 1.3 + f.phase) * 7
         self.floaters = [f for f in self.floaters if f.leaving < 0.35]
         for i, a in enumerate(self.floaters):  # gently push overlapping potatoes apart
