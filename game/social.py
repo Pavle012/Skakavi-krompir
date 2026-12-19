@@ -21,7 +21,7 @@ from typing import Any, Optional
 
 import pygame
 
-from game import display, fx, mpview, pygame_ui
+from game import display, fx, gfx, mpview, pygame_ui
 from game.i18n import t
 from game.pygame_ui import BTN_BLUE, BTN_GREEN, BTN_PURPLE, BTN_RED
 from shared import friends_client, web
@@ -379,9 +379,9 @@ class Hub:
     def _draw_toast(self, screen: pygame.Surface, view: ToastView, mouse) -> None:
         toast, rect = view.toast, view.rect
         accent = ACCENT[toast.kind]
-        pygame.draw.rect(screen, (10, 12, 20), rect.move(3, 4), border_radius=12)
+        gfx.rect(screen, (10, 12, 20), rect.move(3, 4), border_radius=12)
         pygame_ui.draw_rounded_rect(screen, (30, 32, 46), rect, radius=12, border=2, border_color=accent)
-        pygame.draw.rect(screen, accent, (rect.x + 2, rect.y + 12, 4, rect.h - 24), border_radius=2)
+        gfx.rect(screen, accent, (rect.x + 2, rect.y + 12, 4, rect.h - 24), border_radius=2)
         icon_y = rect.y + (26 if toast.actionable else rect.h // 2)
         _draw_icon(screen, toast.kind, (rect.x + 28, icon_y), toast.age)
         screen.blit(pygame_ui.fit_text(toast.text, TOAST_W - 92, 18, (240, 240, 245)),
@@ -396,7 +396,7 @@ class Hub:
         screen.blit(pygame_ui.font(16).render("x", True, (255, 255, 255) if close_hot else (140, 145, 165)),
                     (view.close.x + 6, view.close.y + 1))
         left = 1.0 - fx.clamp01(toast.age / toast.ttl)  # draining timer along the bottom edge
-        pygame.draw.rect(screen, accent, (rect.x + 14, rect.bottom - 5, int((rect.w - 28) * left), 3), border_radius=2)
+        gfx.rect(screen, accent, (rect.x + 14, rect.bottom - 5, int((rect.w - 28) * left), 3), border_radius=2)
 
 
 def _draw_icon(screen: pygame.Surface, kind: str, center: tuple[int, int], t_now: float) -> None:
@@ -404,24 +404,24 @@ def _draw_icon(screen: pygame.Surface, kind: str, center: tuple[int, int], t_now
     accent = ACCENT[kind]
     if kind == "online":  # a pulsing green dot
         pulse = 1 + 0.25 * math.sin(t_now * 7)
-        pygame.draw.circle(screen, fx.lerp_color(accent, (30, 32, 46), 0.55), (cx, cy), int(13 * pulse))
-        pygame.draw.circle(screen, accent, (cx, cy), 7)
+        gfx.circle(screen, fx.lerp_color(accent, (30, 32, 46), 0.55), (cx, cy), int(13 * pulse))
+        gfx.circle(screen, accent, (cx, cy), 7)
     elif kind == "request":  # person with a plus
-        pygame.draw.circle(screen, accent, (cx - 3, cy - 5), 5)
-        pygame.draw.ellipse(screen, accent, (cx - 11, cy + 1, 16, 10))
-        pygame.draw.line(screen, (255, 255, 255), (cx + 8, cy - 4), (cx + 8, cy + 4), 2)
-        pygame.draw.line(screen, (255, 255, 255), (cx + 4, cy), (cx + 12, cy), 2)
+        gfx.circle(screen, accent, (cx - 3, cy - 5), 5)
+        gfx.ellipse(screen, accent, (cx - 11, cy + 1, 16, 10))
+        gfx.line(screen, (255, 255, 255), (cx + 8, cy - 4), (cx + 8, cy + 4), 2)
+        gfx.line(screen, (255, 255, 255), (cx + 4, cy), (cx + 12, cy), 2)
     elif kind == "invite":  # a tiny potato that bounces
         hop = abs(math.sin(t_now * 6)) * 5
-        pygame.draw.ellipse(screen, (196, 150, 92), (cx - 11, cy - 8 - hop, 22, 17))
-        pygame.draw.circle(screen, (60, 40, 25), (cx - 3, cy - 3 - hop), 1)
-        pygame.draw.circle(screen, (60, 40, 25), (cx + 4, cy - 3 - hop), 1)
+        gfx.ellipse(screen, (196, 150, 92), (cx - 11, cy - 8 - hop, 22, 17))
+        gfx.circle(screen, (60, 40, 25), (cx - 3, cy - 3 - hop), 1)
+        gfx.circle(screen, (60, 40, 25), (cx + 4, cy - 3 - hop), 1)
     elif kind == "missed":  # a bell
-        pygame.draw.circle(screen, accent, (cx, cy - 2), 8)
-        pygame.draw.rect(screen, accent, (cx - 8, cy - 2, 16, 8))
-        pygame.draw.circle(screen, accent, (cx, cy + 9), 3)
+        gfx.circle(screen, accent, (cx, cy - 2), 8)
+        gfx.rect(screen, accent, (cx - 8, cy - 2, 16, 8))
+        gfx.circle(screen, accent, (cx, cy + 9), 3)
     else:
-        pygame.draw.circle(screen, accent, (cx, cy), 8, 2)
+        gfx.circle(screen, accent, (cx, cy), 8, 2)
 
 
 # ---------------------------------------------------------------------------
@@ -520,7 +520,7 @@ class PotatoSky:
 
     def _sprite(self, f: Floater) -> pygame.Surface:
         entry = None if f.me else self.hub.skin_raw.get(f.name)
-        token = f"own{id(self.own)}" if f.me else (entry[0] if entry else "default")
+        token = (f"own{id(self.own)}" if f.me else (entry[0] if entry else "default"), gfx.scale())
         cached = self._sprites.get(f.name)
         if cached and cached[0] == token:
             return cached[1]
@@ -529,7 +529,7 @@ class PotatoSky:
         except Exception:  # a broken skin must never break the menu
             image = self.default
         width = max(8, int(image.get_width() * SPRITE_H / max(1, image.get_height())))
-        sprite = pygame.transform.smoothscale(image, (width, SPRITE_H))
+        sprite = gfx.sharp(image, (width, SPRITE_H))
         self._sprites[f.name] = (token, sprite)
         return sprite
 
@@ -653,9 +653,9 @@ class PotatoSky:
         flash = 1 - (self.hub.clock() - self.hub.joined_at.get(f.name, -1e9)) / ARRIVAL_FLASH
         if flash > 0:  # ring that expands around somebody who just arrived
             ring = fx.lerp_color((46, 204, 113) if friend else (255, 255, 255), (190, 225, 250), 1 - fx.clamp01(flash))
-            pygame.draw.circle(screen, ring, (int(f.x), int(y)), int(30 + (1 - flash) * 50), 3)
+            gfx.circle(screen, ring, (int(f.x), int(y)), int(30 + (1 - flash) * 50), 3)
         angle = 0.0 if fx.lite() else math.sin(self.t * 0.9 + f.phase) * 9 + f.vx * 0.3 + (f.hop * 25 if f.me else 0)
-        image = pygame.transform.rotozoom(sprite, angle, scale)
+        image = gfx.rotozoom(sprite, angle, scale)
         screen.blit(image, image.get_rect(center=(int(f.x), int(y))))
 
         text = t("social.you") if f.me else f.name
@@ -668,7 +668,7 @@ class PotatoSky:
                                     border_color=border)
         screen.blit(label, (tag.x + 9 + extra, tag.y + (tag.h - label.get_height()) // 2))
         if extra:  # orange dot: hosting a game
-            pygame.draw.circle(screen, (255, 160, 60), (tag.x + 12, tag.centery), 4)
+            gfx.circle(screen, (255, 160, 60), (tag.x + 12, tag.centery), 4)
 
     def draw_top(self, screen: pygame.Surface, dt: float) -> None:
         w = screen.get_width()
@@ -678,19 +678,19 @@ class PotatoSky:
         bell = icons["bell"]
         count = self.hub.missed_count
         hot = bell.collidepoint(mouse)
-        pygame.draw.circle(screen, (58, 66, 104) if hot else (34, 38, 60), bell.center, 22)
-        pygame.draw.circle(screen, (150, 170, 235) if hot else (96, 120, 190), bell.center, 22, 2)
+        gfx.circle(screen, (58, 66, 104) if hot else (34, 38, 60), bell.center, 22)
+        gfx.circle(screen, (150, 170, 235) if hot else (96, 120, 190), bell.center, 22, 2)
         cx, cy = bell.center
         if signed_in:
             shake = math.sin(self.t * 18) * 2 if count and (self.t % 3) < 0.5 else 0
             cx += int(shake)
             col = (255, 214, 90) if count else (225, 230, 245)
-            pygame.draw.circle(screen, col, (cx, cy - 3), 8)
-            pygame.draw.polygon(screen, col, [(cx - 8, cy - 3), (cx + 8, cy - 3), (cx + 12, cy + 7), (cx - 12, cy + 7)])
-            pygame.draw.circle(screen, col, (cx, cy + 10), 3)
+            gfx.circle(screen, col, (cx, cy - 3), 8)
+            gfx.polygon(screen, col, [(cx - 8, cy - 3), (cx + 8, cy - 3), (cx + 12, cy + 7), (cx - 12, cy + 7)])
+            gfx.circle(screen, col, (cx, cy + 10), 3)
         else:  # not signed in: the icon is a person that opens the sign-in
-            pygame.draw.circle(screen, (225, 230, 245), (cx, cy - 5), 6)
-            pygame.draw.ellipse(screen, (225, 230, 245), (cx - 11, cy + 3, 22, 14))
+            gfx.circle(screen, (225, 230, 245), (cx, cy - 5), 6)
+            gfx.ellipse(screen, (225, 230, 245), (cx - 11, cy + 3, 22, 14))
         if signed_in and count:
             bub = pygame_ui.font(16).render(str(min(count, 99)), True, (255, 255, 255))
             brect = bub.get_rect(center=(bell.right - 4, bell.top + 4)).inflate(10, 4)
@@ -707,7 +707,7 @@ class PotatoSky:
             pygame_ui.draw_rounded_rect(screen, (58, 66, 104) if phot else (34, 38, 60), pill, radius=17, border=2,
                                         border_color=(150, 170, 235) if phot else (96, 120, 190))
             pulse = 1 + 0.2 * math.sin(self.t * 4)
-            pygame.draw.circle(screen, (46, 204, 113), (pill.x + 18, pill.centery), int(5 * pulse))
+            gfx.circle(screen, (46, 204, 113), (pill.x + 18, pill.centery), int(5 * pulse))
             screen.blit(pygame_ui.fit_text(t("social.online_count", n=len(self.hub.players) + 1), pill.w - 40, 16,
                                            (235, 240, 250)), (pill.x + 30, pill.y + 8))
             if phot:
@@ -726,7 +726,7 @@ class PotatoSky:
         self.card_age += dt
         rect = self._card_rect(self.card).move(0, int((1 - fx.ease_out_cubic(fx.clamp01(self.card_age / 0.18))) * 10))
         friend = bool(player.get("friend"))
-        pygame.draw.rect(screen, (10, 12, 20), rect.move(3, 4), border_radius=12)
+        gfx.rect(screen, (10, 12, 20), rect.move(3, 4), border_radius=12)
         pygame_ui.draw_rounded_rect(screen, (28, 32, 50), rect, radius=12, border=2,
                                     border_color=(46, 204, 113) if friend else (96, 120, 190))
         screen.blit(pygame_ui.fit_text(player["name"], rect.w - 28, 20, (245, 246, 252)), (rect.x + 14, rect.y + 10))

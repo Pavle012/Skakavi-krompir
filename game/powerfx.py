@@ -10,7 +10,7 @@ from typing import Any, Optional
 
 import pygame
 
-from game import fonts, fx, sim
+from game import fonts, fx, gfx, sim
 from shared import web
 
 _rng = random.Random()
@@ -40,7 +40,7 @@ def effect_kind(effect_type: Optional[str], value: float = 1.0, pid: str = "") -
 # ---------------------------------------------------------------------------
 # Icons (drawn once with primitives, cached)
 # ---------------------------------------------------------------------------
-_icons: dict[tuple, pygame.Surface] = {}
+_icons: dict[tuple, pygame.Surface] = gfx.scaled_cache({})
 
 
 def _star_points(cx: float, cy: float, outer: float, inner: float, points: int = 5, rot: float = -math.pi / 2):
@@ -65,37 +65,37 @@ def icon(kind: str, color: Color, size: int = ICON_SIZE, big: bool = False) -> p
     dark = fx.lerp_color(color, (0, 0, 0), 0.35)
     white = (255, 255, 255)
     if kind == "coin":
-        pygame.draw.circle(surf, dark, (c, c), s * 0.46)
-        pygame.draw.circle(surf, color, (c, c), s * 0.40)
-        pygame.draw.circle(surf, light, (c, c), s * 0.40, width=int(s * 0.05))
-        pygame.draw.polygon(surf, white, _star_points(c, c, s * (0.30 if big else 0.24), s * 0.12))
+        gfx.circle(surf, dark, (c, c), s * 0.46)
+        gfx.circle(surf, color, (c, c), s * 0.40)
+        gfx.circle(surf, light, (c, c), s * 0.40, width=int(s * 0.05))
+        gfx.polygon(surf, white, _star_points(c, c, s * (0.30 if big else 0.24), s * 0.12))
     elif kind == "shield":
         top, bottom = s * 0.14, s * 0.90
         pts = [(c, top), (s * 0.84, s * 0.26), (s * 0.80, s * 0.55), (c, bottom), (s * 0.20, s * 0.55), (s * 0.16, s * 0.26)]
-        pygame.draw.polygon(surf, dark, pts)
+        gfx.polygon(surf, dark, pts)
         inner = [(c + (x - c) * 0.82, c + (y - c) * 0.82 + s * 0.02) for x, y in pts]
-        pygame.draw.polygon(surf, color, inner)
-        pygame.draw.polygon(surf, white, [(c, s * 0.26), (s * 0.66, s * 0.34), (s * 0.64, s * 0.52), (c, s * 0.70)], width=int(s * 0.05))
+        gfx.polygon(surf, color, inner)
+        gfx.polygon(surf, white, [(c, s * 0.26), (s * 0.66, s * 0.34), (s * 0.64, s * 0.52), (c, s * 0.70)], width=int(s * 0.05))
     elif kind == "boost":
         for dx in (-0.14, 0.16):
             pts = [(c + s * (dx - 0.12), s * 0.22), (c + s * (dx + 0.14), c), (c + s * (dx - 0.12), s * 0.78),
                    (c + s * (dx - 0.24), s * 0.78), (c + s * (dx + 0.02), c), (c + s * (dx - 0.24), s * 0.22)]
-            pygame.draw.polygon(surf, white, pts)
+            gfx.polygon(surf, white, pts)
     elif kind == "slow":
-        pygame.draw.circle(surf, white, (c, c), s * 0.36, width=int(s * 0.07))
-        pygame.draw.line(surf, white, (c, c), (c, s * 0.28), int(s * 0.07))
-        pygame.draw.line(surf, white, (c, c), (s * 0.66, c + s * 0.08), int(s * 0.07))
-        pygame.draw.circle(surf, white, (c, c), s * 0.05)
+        gfx.circle(surf, white, (c, c), s * 0.36, width=int(s * 0.07))
+        gfx.line(surf, white, (c, c), (c, s * 0.28), int(s * 0.07))
+        gfx.line(surf, white, (c, c), (s * 0.66, c + s * 0.08), int(s * 0.07))
+        gfx.circle(surf, white, (c, c), s * 0.05)
     else:
-        pygame.draw.circle(surf, white, (c, c), s * 0.30, width=int(s * 0.07))
-        pygame.draw.line(surf, white, (c, s * 0.34), (c, s * 0.66), int(s * 0.07))
-        pygame.draw.line(surf, white, (s * 0.34, c), (s * 0.66, c), int(s * 0.07))
-    out = pygame.transform.smoothscale(surf, (size, size))
+        gfx.circle(surf, white, (c, c), s * 0.30, width=int(s * 0.07))
+        gfx.line(surf, white, (c, s * 0.34), (c, s * 0.66), int(s * 0.07))
+        gfx.line(surf, white, (s * 0.34, c), (s * 0.66, c), int(s * 0.07))
+    out = gfx.sharp(surf, (size, size))
     _icons[key] = out
     return out
 
 
-_halos: dict[tuple, pygame.Surface] = {}
+_halos: dict[tuple, pygame.Surface] = gfx.scaled_cache({})
 
 
 def _halo(color: Color, pulse: float) -> pygame.Surface:
@@ -103,10 +103,10 @@ def _halo(color: Color, pulse: float) -> pygame.Surface:
     halo = _halos.get((color, pulse))
     if halo is None:
         side = 96
-        halo = _halos[(color, pulse)] = pygame.Surface((side, side), pygame.SRCALPHA)
+        halo = _halos[(color, pulse)] = gfx.surface((side, side), pygame.SRCALPHA)
         for i in range(6):
             radius = int(side / 2 * (1 - i / 6.5) * (0.78 + 0.22 * pulse))
-            pygame.draw.circle(halo, (*color, 14 + i * 3), (side // 2, side // 2), radius)
+            gfx.circle(halo, (*color, 14 + i * 3), (side // 2, side // 2), radius)
     return halo
 
 
@@ -125,8 +125,8 @@ def draw_pickup(screen: pygame.Surface, x: float, y: float, type_data: dict[str,
     if fx.lite():
         disc = sim.PICKUP_SIZE // 2 + 1
         ring = fx.lerp_color(color, (255, 255, 255), 0.5 + 0.5 * pulse)
-        pygame.draw.circle(screen, ring, (int(cx), int(cy)), disc + 5 + int(pulse * 3), 2)
-        pygame.draw.circle(screen, color, (int(cx), int(cy)), disc)
+        gfx.circle(screen, ring, (int(cx), int(cy)), disc + 5 + int(pulse * 3), 2)
+        gfx.circle(screen, color, (int(cx), int(cy)), disc)
         glyph = icon(kind, color, big=kind == "coin" and float(type_data.get("value", 0)) >= 10)
         screen.blit(glyph, glyph.get_rect(center=(cx, cy)))
         return
@@ -139,16 +139,16 @@ def draw_pickup(screen: pygame.Surface, x: float, y: float, type_data: dict[str,
     for i in range(8):
         a = t * 1.6 + phase + i * math.tau / 8
         if i % 2 == 0:
-            pygame.draw.circle(screen, fx.lerp_color(color, (255, 255, 255), 0.5),
+            gfx.circle(screen, fx.lerp_color(color, (255, 255, 255), 0.5),
                                (int(cx + math.cos(a) * ring_r), int(cy + math.sin(a) * ring_r)), 2)
     for i in range(3):
         a = -t * 2.6 + phase + i * math.tau / 3
         r = 26 + math.sin(t * 5 + i) * 3
-        pygame.draw.circle(screen, (255, 255, 255), (int(cx + math.cos(a) * r), int(cy + math.sin(a) * r)), 2)
+        gfx.circle(screen, (255, 255, 255), (int(cx + math.cos(a) * r), int(cy + math.sin(a) * r)), 2)
 
     disc = sim.PICKUP_SIZE // 2 + 1
-    pygame.draw.circle(screen, fx.lerp_color(color, (0, 0, 0), 0.4), (int(cx), int(cy)), disc + 2)
-    pygame.draw.circle(screen, color, (int(cx), int(cy)), disc)
+    gfx.circle(screen, fx.lerp_color(color, (0, 0, 0), 0.4), (int(cx), int(cy)), disc + 2)
+    gfx.circle(screen, color, (int(cx), int(cy)), disc)
     big = kind == "coin" and float(type_data.get("value", 0)) >= 10
     glyph = icon(kind, color, big=big)
     screen.blit(glyph, glyph.get_rect(center=(cx, cy)))
@@ -181,8 +181,8 @@ class _IconPop:
         self.x, self.y, self.age, self.life, self.surf = x, y, 0.0, life, surf
 
 
-_sprites: dict[str, pygame.Surface] = {}
-_vignettes: dict[tuple[Color, int, int], pygame.Surface] = {}
+_sprites: dict[str, pygame.Surface] = gfx.scaled_cache({})
+_vignettes: dict[tuple[Color, int, int], pygame.Surface] = gfx.scaled_cache({})
 
 
 VIGNETTE_STEPS, VIGNETTE_STEP = 26, 6
@@ -202,11 +202,11 @@ def _vignette(color: Color, size: tuple[int, int]) -> pygame.Surface:
     v = _vignettes.get(key)
     if v is None:
         w, h = size
-        v = pygame.Surface(size, pygame.SRCALPHA)
+        v = gfx.surface(size, pygame.SRCALPHA)
         for i in range(VIGNETTE_STEPS):
             alpha = int(125 * (1 - i / VIGNETTE_STEPS) ** 2.2)
             inset = i * VIGNETTE_STEP
-            pygame.draw.rect(v, (*color, alpha), (inset, inset, w - 2 * inset, h - 2 * inset), width=VIGNETTE_STEP)
+            gfx.rect(v, (*color, alpha), (inset, inset, w - 2 * inset, h - 2 * inset), width=VIGNETTE_STEP)
         _vignettes[key] = v
     return v
 
@@ -339,9 +339,9 @@ class PowerupFX:
             return
         if fx.lite():
             for x, y, length, _speed, _alpha in self.lines[::2]:
-                pygame.draw.line(screen, (255, 225, 215), (x, y + oy), (x + length, y + oy), 2)
+                gfx.line(screen, (255, 225, 215), (x, y + oy), (x + length, y + oy), 2)
             for x, y, r, _d, _age in self.bubbles[::2]:
-                pygame.draw.circle(screen, (205, 230, 255), (int(x), int(y + oy)), int(r), 2)
+                gfx.circle(screen, (205, 230, 255), (int(x), int(y + oy)), int(r), 2)
             return
         areas = [pygame.Rect(int(x) - 3, int(y + oy) - 3, int(length) + 7, 10) for x, y, length, _s, _a in self.lines]
         areas += [fx.square(x, y + oy, r) for x, y, r, _d, _age in self.bubbles]
@@ -349,14 +349,14 @@ class PowerupFX:
         for x, y, length, _speed, alpha in self.lines:
             y += oy
             a = int(alpha * max(self.levels["boost"], 0.25))
-            pygame.draw.line(ov, (255, 235, 225, a), (x, y), (x + length, y), 2)
-            pygame.draw.line(ov, (255, 120, 90, a // 2), (x + length * 0.4, y + 3), (x + length, y + 3), 1)
+            gfx.line(ov, (255, 235, 225, a), (x, y), (x + length, y), 2)
+            gfx.line(ov, (255, 120, 90, a // 2), (x + length * 0.4, y + 3), (x + length, y + 3), 1)
         for x, y, r, _d, age in self.bubbles:
             y += oy
             a = int(185 * min(1.0, age * 2) * self.levels["slow"])
-            pygame.draw.circle(ov, (200, 225, 255, a // 4), (int(x), int(y)), int(r))
-            pygame.draw.circle(ov, (200, 225, 255, a), (int(x), int(y)), int(r), width=2)
-            pygame.draw.circle(ov, (230, 240, 255, a), (int(x - r * 0.35), int(y - r * 0.35)), max(1, int(r * 0.18)))
+            gfx.circle(ov, (200, 225, 255, a // 4), (int(x), int(y)), int(r))
+            gfx.circle(ov, (200, 225, 255, a), (int(x), int(y)), int(r), width=2)
+            gfx.circle(ov, (230, 240, 255, a), (int(x - r * 0.35), int(y - r * 0.35)), max(1, int(r * 0.18)))
         self.layer.end(screen)
 
     def draw_trail(self, screen: pygame.Surface, sprites, run: sim.Run, oy: int = 0) -> None:
@@ -400,18 +400,18 @@ class PowerupFX:
             k = r.age / r.life
             radius = fx.lerp(r.r0, r.r1, fx.ease_out_cubic(k))
             width = max(1, int(r.width * (1 - k)))
-            pygame.draw.circle(ov, (*r.color, int(230 * (1 - k))), (int(r.x), int(r.y + oy)), int(radius), width)
+            gfx.circle(ov, (*r.color, int(230 * (1 - k))), (int(r.x), int(r.y + oy)), int(radius), width)
         for s in self.sparks:
             a = int(255 * fx.clamp01(s.life / s.max_life))
             sy = s.y + oy
             tail = (s.x - s.vx * 0.03, sy - s.vy * 0.03)
-            pygame.draw.line(ov, (*s.color, a), tail, (s.x, sy), max(1, int(s.size * 0.6)))
-            pygame.draw.circle(ov, (*s.color, a), (int(s.x), int(sy)), max(1, int(s.size / 2)))
+            gfx.line(ov, (*s.color, a), tail, (s.x, sy), max(1, int(s.size * 0.6)))
+            gfx.circle(ov, (*s.color, a), (int(s.x), int(sy)), max(1, int(s.size / 2)))
         self.layer.end(screen)
         for p in self.pops:  # the collected icon zooms up and fades
             k = p.age / p.life
             scale = 1.0 + 1.8 * fx.ease_out_cubic(k)
-            surf = pygame.transform.smoothscale(p.surf, (int(p.surf.get_width() * scale), int(p.surf.get_height() * scale)))
+            surf = gfx.smoothscale(p.surf, (int(p.surf.get_width() * scale), int(p.surf.get_height() * scale)))
             surf.set_alpha(int(255 * (1 - k)))
             screen.blit(surf, surf.get_rect(center=(p.x, p.y + oy - 18 * k)))
 
@@ -425,9 +425,9 @@ class PowerupFX:
         for r in self.rings:
             k = r.age / r.life
             radius = fx.lerp(r.r0, r.r1, fx.ease_out_cubic(k))
-            pygame.draw.circle(screen, r.color, (int(r.x), int(r.y + oy)), int(radius), max(1, int(r.width * (1 - k))))
+            gfx.circle(screen, r.color, (int(r.x), int(r.y + oy)), int(radius), max(1, int(r.width * (1 - k))))
         for s in self.sparks[::2]:
-            pygame.draw.circle(screen, s.color, (int(s.x), int(s.y + oy)), max(1, int(s.size * s.life / s.max_life)))
+            gfx.circle(screen, s.color, (int(s.x), int(s.y + oy)), max(1, int(s.size * s.life / s.max_life)))
         for p in self.pops:
             screen.blit(p.surf, p.surf.get_rect(center=(p.x, p.y + oy - 40 * p.age / p.life)))
 
@@ -435,7 +435,7 @@ class PowerupFX:
         """The shield bubble / clock ring drawn once, then reused as a still picture."""
         sprite = _sprites.get(kind)
         if sprite is None:
-            sprite = _sprites[kind] = pygame.Surface((150, 150), pygame.SRCALPHA)
+            sprite = _sprites[kind] = gfx.surface((150, 150), pygame.SRCALPHA)
             painter = PowerupFX()
             painter.shield_age = 1.0
             painter.levels = {"boost": 0.0, "slow": 1.0, "shield": 1.0}
@@ -460,50 +460,50 @@ class PowerupFX:
 
         for i in range(7):  # soft outer glow
             rr = int(radius * (1.4 - i * 0.06))
-            pygame.draw.circle(ov, (*base, int((5 + i * 2) * level)), ci, rr)
-        pygame.draw.circle(ov, (255, 255, 255, int(22 * level)), ci, int(radius))  # faint glassy body
+            gfx.circle(ov, (*base, int((5 + i * 2) * level)), ci, rr)
+        gfx.circle(ov, (255, 255, 255, int(22 * level)), ci, int(radius))  # faint glassy body
         for i in range(9):  # edge glow: brighter towards the rim, like glass seen at a grazing angle
             rr = int(radius * (1 - i * 0.035))
-            pygame.draw.circle(ov, (*base, int((95 - i * 10) * level)), ci, rr, 3)
+            gfx.circle(ov, (*base, int((95 - i * 10) * level)), ci, rr, 3)
         hl = pygame.Rect(0, 0, int(radius * 0.95), int(radius * 0.5))  # lit upper-left highlight
         hl.center = (int(cx - radius * 0.3), int(cy - radius * 0.52))
-        pygame.draw.ellipse(ov, (255, 255, 255, int(80 * level)), hl)
+        gfx.ellipse(ov, (255, 255, 255, int(80 * level)), hl)
 
         # rotating hexagon lattice (two layers, opposite directions)
         for scale, spin, alpha, width in ((0.9, 0.7, 190, 2), (0.58, -1.1, 130, 2)):
             pts = [(cx + math.cos(self.t * spin + i * math.tau / 6) * radius * scale,
                     cy + math.sin(self.t * spin + i * math.tau / 6) * radius * scale) for i in range(6)]
-            pygame.draw.polygon(ov, (255, 255, 255, int(alpha * level)), pts, width)
+            gfx.polygon(ov, (255, 255, 255, int(alpha * level)), pts, width)
             for px, py in pts:
-                pygame.draw.circle(ov, (255, 255, 255, int(min(255, alpha * 1.3) * level)), (int(px), int(py)), 3)
+                gfx.circle(ov, (255, 255, 255, int(min(255, alpha * 1.3) * level)), (int(px), int(py)), 3)
 
         # rim: dark under-stroke for contrast on light skies, bright stroke on top, comet sweeping around it
-        pygame.draw.circle(ov, (8, 60, 105, int(150 * level)), ci, int(radius) + 2, 6)
-        pygame.draw.circle(ov, (*hot, int(235 * level)), ci, int(radius), 3)
+        gfx.circle(ov, (8, 60, 105, int(150 * level)), ci, int(radius) + 2, 6)
+        gfx.circle(ov, (*hot, int(235 * level)), ci, int(radius), 3)
         arc_rect = pygame.Rect(0, 0, int(radius * 2), int(radius * 2))
         arc_rect.center = ci
         sweep = -self.t * 3.2
         for i in range(6):
             start = sweep - i * 0.15
-            pygame.draw.arc(ov, (255, 255, 255, int((255 - i * 40) * level)), arc_rect, start - 0.2, start, 5 - (i > 2) * 2)
+            gfx.arc(ov, (255, 255, 255, int((255 - i * 40) * level)), arc_rect, start - 0.2, start, 5 - (i > 2) * 2)
 
         # orbiting sparks
         for i in range(5):
             a = self.t * 1.9 + i * math.tau / 5
             r = radius * (1.0 + 0.06 * math.sin(self.t * 5 + i))
-            pygame.draw.circle(ov, (255, 255, 255, int(220 * level)), (int(cx + math.cos(a) * r), int(cy + math.sin(a) * r)), 2)
+            gfx.circle(ov, (255, 255, 255, int(220 * level)), (int(cx + math.cos(a) * r), int(cy + math.sin(a) * r)), 2)
 
     def _draw_clock_ring(self, ov: pygame.Surface, center: tuple[float, float]) -> None:
         cx, cy = center
         level = self.levels["slow"]
         radius = 42
-        pygame.draw.circle(ov, (20, 40, 110, int(90 * level)), (int(cx), int(cy)), radius + 1, 4)
-        pygame.draw.circle(ov, (170, 205, 255, int(170 * level)), (int(cx), int(cy)), radius, 2)
+        gfx.circle(ov, (20, 40, 110, int(90 * level)), (int(cx), int(cy)), radius + 1, 4)
+        gfx.circle(ov, (170, 205, 255, int(170 * level)), (int(cx), int(cy)), radius, 2)
         for i in range(12):  # tick marks turning slowly backwards
             a = -self.t * 0.5 + i * math.tau / 12
             long = i % 3 == 0
             r0, r1 = radius - (7 if long else 4), radius + 2
-            pygame.draw.line(ov, (200, 220, 255, int((255 if long else 170) * level)),
+            gfx.line(ov, (200, 220, 255, int((255 if long else 170) * level)),
                              (cx + math.cos(a) * r0, cy + math.sin(a) * r0), (cx + math.cos(a) * r1, cy + math.sin(a) * r1),
                              2 if long else 1)
 
@@ -524,7 +524,7 @@ class PowerupFX:
         if fx.lite():  # a thin coloured frame instead of tinting the whole screen
             for key in ("boost", "slow", "shield"):
                 if self.levels[key] > 0.5:
-                    pygame.draw.rect(screen, self.TREND_COLORS[key], screen.get_rect(), 6)
+                    gfx.rect(screen, self.TREND_COLORS[key], screen.get_rect(), 6)
             return
         if web.IS_WEB:
             self._tint_in_browser()
@@ -546,15 +546,15 @@ class PowerupFX:
 # ---------------------------------------------------------------------------
 # HUD for active effects
 # ---------------------------------------------------------------------------
-_hud_bg: Optional[pygame.Surface] = None
+_hud_bg: dict[str, pygame.Surface] = gfx.scaled_cache({})
 
 
 def draw_effect_hud(screen: pygame.Surface, run: sim.Run, t: float, label_for, oy: int = 0) -> None:  # label_for(kind) -> str
     """Icon + draining bar for each active effect (blinks when about to end)."""
-    global _hud_bg
-    if _hud_bg is None:
-        _hud_bg = pygame.Surface((172, 30), pygame.SRCALPHA)
-        pygame.draw.rect(_hud_bg, (0, 0, 0, 100), _hud_bg.get_rect(), border_radius=8)
+    bg = _hud_bg.get("bg")
+    if bg is None:
+        bg = _hud_bg["bg"] = gfx.surface((172, 30), pygame.SRCALPHA)
+        gfx.rect(bg, (0, 0, 0, 100), bg.get_rect(), border_radius=8)
     y = 40 + oy
     for name, eff in run.effects.items():
         color = fx.lerp_color(_rgb(eff.get("color", (255, 255, 255))), (255, 255, 255), 0.3)
@@ -564,11 +564,11 @@ def draw_effect_hud(screen: pygame.Surface, run: sim.Run, t: float, label_for, o
             y += 34
             continue
         kind = effect_kind(name, eff["value"])
-        screen.blit(_hud_bg, (8, y - 2))
+        screen.blit(bg, (8, y - 2))
         glyph = icon(kind, color, 24)
         screen.blit(glyph, (12, y))
         screen.blit(fonts.font(14).render(label_for(kind), True, (255, 255, 255)), (42, y - 1))
         bar = pygame.Rect(42, y + 15, 130, 6)
-        pygame.draw.rect(screen, (30, 30, 40), bar, border_radius=3)
-        pygame.draw.rect(screen, color, (bar.x, bar.y, int(bar.w * fx.clamp01(remaining / duration)), bar.h), border_radius=3)
+        gfx.rect(screen, (30, 30, 40), bar, border_radius=3)
+        gfx.rect(screen, color, (bar.x, bar.y, int(bar.w * fx.clamp01(remaining / duration)), bar.h), border_radius=3)
         y += 34

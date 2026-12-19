@@ -61,6 +61,7 @@ STRINGS = {
     "settings.difficulty": "Težina", "settings.game_mode": "Mod igre",
 
     "settings.max_fps": "Maks. FPS", "settings.ui_scale": "Veličina prikaza", "settings.scale_fit": "Prilagodi prozoru", "settings.fullscreen": "Pun ekran",
+    "settings.sharp": "Oštra grafika (isključi ako sporo radi)",
     "settings.auto_pause": "Pauza kad prozor izgubi fokus", "settings.language": "Jezik",
     "settings.key_jump": "Taster za skok", "settings.key_pause": "Taster za pauzu", "settings.press_key": "Pritisni taster...",
     "settings.volume": "Jačina zvuka", "settings.muted": "Utišano", "settings.discord": "Discord status (restart)",

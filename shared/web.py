@@ -216,6 +216,7 @@ _JS = r"""
   sk.remove = k => { try { localStorage.removeItem(k); } catch (e) {} };
   sk.copy = text => { if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {}); };
   sk.size = () => window.innerWidth + "x" + window.innerHeight;
+  sk.ratio = () => window.devicePixelRatio || 1;
 })();
 """
 
@@ -243,6 +244,14 @@ def origin() -> str:
 def window_size() -> tuple[int, int]:
     w, h = str(js().size()).split("x")
     return int(w), int(h)
+
+
+def pixel_ratio() -> float:
+    """Device pixels per CSS pixel (2 on most phones and HiDPI screens)."""
+    try:
+        return float(js().ratio())
+    except (TypeError, ValueError, AttributeError):
+        return 1.0
 
 
 _tint = ""          # what the browser currently shows

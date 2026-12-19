@@ -19,6 +19,12 @@
 - All window/canvas/mouse handling goes through [game/display.py](game/display.py) (`display.events()`,
   `display.mouse_pos()`, `display.canvas()`, `display.present()`); never call `pygame.event.get()` or
   `pygame.display.flip()` directly. The canvas is reallocated when the window resizes, so re-fetch it every frame.
+- Drawing is resolution independent ([game/gfx.py](game/gfx.py)): at any render scale other than 1 the canvas is a
+  `gfx.Hi` surface of real pixels that code still addresses in logical units. So draw with `gfx.rect/circle/line/...`
+  (never `pygame.draw`, a test enforces it), make offscreen drawing targets with `gfx.surface(size, flags)` (never
+  `pygame.Surface` for something you draw text or shapes on and blit to the canvas), resize with
+  `gfx.smoothscale/rotate/rotozoom/sharp`, and get fonts from `fonts.font()` only. Never blit a `Hi` onto an ordinary
+  `Surface`. Caches of surfaces go in `gfx.scaled_cache({})` so they are dropped when the scale changes.
 - Visual-only randomness uses its own `random.Random`, never the simulation's RNG.
 - User-visible text goes through `t("key")` ([game/i18n.py](game/i18n.py)); add keys to **both**
   `game/lang/en.py` and `game/lang/sr.py` (`tests/test_i18n.py` enforces this).

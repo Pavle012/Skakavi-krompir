@@ -1,7 +1,7 @@
 import math
 import random
 
-import pygame
+from game import gfx
 
 
 class Particle:
@@ -25,7 +25,7 @@ class Particle:
 
     def draw(self, surface, dy=0):
         if self.life > 0 and self.size > 0:
-            pygame.draw.circle(surface, self.color, (int(self.x), int(self.y + dy)), int(self.size))
+            gfx.circle(surface, self.color, (int(self.x), int(self.y + dy)), int(self.size))
 
 class ParticleManager:
     def __init__(self):

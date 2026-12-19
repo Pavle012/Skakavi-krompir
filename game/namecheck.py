@@ -5,7 +5,7 @@ import sys
 
 import pygame
 
-from game import display, fx, pygame_ui, settings
+from game import display, fx, gfx, pygame_ui, settings
 from game.i18n import t
 from shared import friends_client, web
 
@@ -141,7 +141,7 @@ async def _getname() -> str:
             surface.blit(surf, (rect.x + 10, rect.y + (rect.h - surf.get_height()) // 2))
             if active and (int(now) // 500) % 2 == 0:
                 cx = rect.x + 11 + surf.get_width()
-                pygame.draw.line(surface, (255, 255, 255), (cx, rect.y + 6), (cx, rect.bottom - 6), 2)
+                gfx.line(surface, (255, 255, 255), (cx, rect.y + 6), (cx, rect.bottom - 6), 2)
             if active:
                 pygame_ui.draw_focus(surface, rect, radius=10)
 
@@ -152,7 +152,7 @@ async def _getname() -> str:
         def checkbox(rect, label, checked, name, surface=screen, active_name=focus):
             draw(surface, (55, 55, 80), rect, radius=5, border=2, border_color=(180, 180, 200))
             if checked:
-                pygame.draw.rect(surface, (100, 220, 130), rect.inflate(-6, -6), border_radius=3)
+                gfx.rect(surface, (100, 220, 130), rect.inflate(-6, -6), border_radius=3)
             lbl = pygame_ui.font(16).render(label, True, (255, 255, 255) if active_name == name else (210, 210, 220))
             surface.blit(lbl, (rect.right + 10, rect.y + (rect.h - lbl.get_height()) // 2))
             if active_name == name:

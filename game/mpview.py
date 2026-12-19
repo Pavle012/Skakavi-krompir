@@ -14,7 +14,7 @@ from typing import Optional
 
 import pygame
 
-from game import fonts, pygame_ui, render, sim
+from game import fonts, gfx, pygame_ui, render, sim
 from game.i18n import t
 from shared import web
 from shared.multiplayer import MAX_SKIN_BYTES
@@ -85,9 +85,9 @@ class RemoteSkins:
         if cached is not None and cached[0] is raw:
             return cached[1]
         try:
-            image = decode_skin(raw)
-            image = pygame.transform.smoothscale(image, (sim.SPRITE_W, sim.SPRITE_H))
-            cache = render.SpriteCache(image)
+            full = decode_skin(raw)
+            image = pygame.transform.smoothscale(full, (sim.SPRITE_W, sim.SPRITE_H))
+            cache = render.SpriteCache(image, source=full)
         except Exception as exc:  # whatever another player sent, it must never end our game
             print(f"[Multiplayer] Could not load a potato skin: {exc}")
             cache = self.default
@@ -112,9 +112,9 @@ class Hits:
 
 
 def _panel(screen: pygame.Surface, rect: pygame.Rect, alpha: int = 170) -> None:
-    surf = pygame.Surface(rect.size, pygame.SRCALPHA)
-    pygame.draw.rect(surf, (15, 22, 40, alpha), surf.get_rect(), border_radius=10)
-    pygame.draw.rect(surf, (255, 255, 255, 60), surf.get_rect(), width=1, border_radius=10)
+    surf = gfx.surface(rect.size, pygame.SRCALPHA)
+    gfx.rect(surf, (15, 22, 40, alpha), surf.get_rect(), border_radius=10)
+    gfx.rect(surf, (255, 255, 255, 60), surf.get_rect(), width=1, border_radius=10)
     screen.blit(surf, rect.topleft)
 
 
@@ -146,11 +146,11 @@ def draw_player_list(screen: pygame.Surface, rows: list[dict], oy: int, *, mouse
         state = row.get("state", "alive")
         color = STATE_COLORS.get(state, (255, 255, 255))
         if row["id"] == followed_id:
-            pygame.draw.rect(screen, (70, 80, 115), rect, border_radius=6)
-            pygame.draw.rect(screen, (255, 230, 120), rect, width=1, border_radius=6)
+            gfx.rect(screen, (70, 80, 115), rect, border_radius=6)
+            gfx.rect(screen, (255, 230, 120), rect, width=1, border_radius=6)
         elif selectable and not row["is_you"] and rect.collidepoint(mouse):
-            pygame.draw.rect(screen, (50, 60, 95), rect, border_radius=6)
-        pygame.draw.circle(screen, color, (rect.x + 10, rect.centery), 5)
+            gfx.rect(screen, (50, 60, 95), rect, border_radius=6)
+        gfx.circle(screen, color, (rect.x + 10, rect.centery), 5)
 
         name = row["name"] + (f" ({t('mp.you')})" if row["is_you"] else "")
         if row.get("is_admin"):

@@ -10,7 +10,7 @@ from typing import Optional
 
 import pygame
 
-from game import cloud, display, fx, pygame_ui, social
+from game import cloud, display, fx, gfx, pygame_ui, social
 from game.i18n import t
 from game.pygame_ui import BTN_BLUE, BTN_GOLD, BTN_GREEN, BTN_ORANGE, BTN_PURPLE, BTN_RED
 from shared import friends_client, multiplayer, web
@@ -127,7 +127,7 @@ async def _run_overlay(title, info_lines, button_defs, *, title_color=WHITE, on_
             rects.append(rect)
             hov = hover.update(i, i == focus, dt)
             if alpha < 1:
-                tmp = pygame.Surface((rect.w + 12, rect.h + 12), pygame.SRCALPHA)
+                tmp = gfx.surface((rect.w + 12, rect.h + 12), pygame.SRCALPHA)
                 pygame_ui.draw_button(tmp, pygame.Rect(6, 6, rect.w, rect.h), label, color, hover_color, hov, 24)
                 tmp.set_alpha(int(255 * alpha))
                 screen.blit(tmp, (rect.x - 6, rect.y - 6))
@@ -316,7 +316,7 @@ async def show_chat_screen(app) -> None:
                 color = (70, 76, 110) if is_sel else ((95, 110, 170) if rr.collidepoint(mouse) else (45, 47, 58))
                 pygame_ui.draw_rounded_rect(screen, color, rr, radius=8)
                 if is_sel:
-                    pygame.draw.rect(screen, (110, 210, 140), rr, width=2, border_radius=8)
+                    gfx.rect(screen, (110, 210, 140), rr, width=2, border_radius=8)
                 screen.blit(pygame_ui.font(18).render(friend, True, (245, 245, 245)), (rr.x + 12, rr.y + 7))
 
             lines = []
@@ -328,7 +328,7 @@ async def show_chat_screen(app) -> None:
             screen.blit(pygame_ui.font(24).render(selected, True, (200, 210, 225)), (right.x + 12, right.y + 12))
             y = right.y + 50
             for line in lines[-9:]:
-                pygame.draw.rect(screen, (50, 50, 70), (right.x + 12, y - 4, right.w - 24, 28), border_radius=6)
+                gfx.rect(screen, (50, 50, 70), (right.x + 12, y - 4, right.w - 24, 28), border_radius=6)
                 clip = pygame.Rect(0, 0, right.w - 40, 24)
                 screen.blit(pygame_ui.font(16).render(line, True, (230, 230, 235)), (right.x + 20, y), clip)
                 y += 34
@@ -342,7 +342,7 @@ async def show_chat_screen(app) -> None:
             screen.blit(shown, (input_rect.x + 10, input_rect.y + 8))
             if (int(elapsed) // 450) % 2 == 0:
                 cx = input_rect.x + 12 + shown.get_width()
-                pygame.draw.line(screen, (250, 250, 250), (cx, input_rect.y + 7), (cx, input_rect.y + 27), 2)
+                gfx.line(screen, (250, 250, 250), (cx, input_rect.y + 7), (cx, input_rect.y + 27), 2)
             pygame_ui.draw_button(screen, send_rect, t("chat.send"), (50, 180, 120), (80, 220, 150),
                                   1.0 if send_rect.collidepoint(mouse) else 0.0, 14)
             pygame_ui.draw_button(screen, back_rect, t("common.back"), (180, 65, 60), (220, 90, 70),

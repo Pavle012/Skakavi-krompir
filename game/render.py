@@ -8,7 +8,7 @@ from typing import Optional
 
 import pygame
 
-from game import fonts, fx, powerfx, sim
+from game import fonts, fx, gfx, powerfx, sim
 from game.i18n import t
 
 SKY = (66, 183, 237)
@@ -36,7 +36,7 @@ class FloatingText:
         shadow = font.render(self.text, True, (15, 15, 35))
         size = (max(1, int(text.get_width() * pop)), max(1, int(text.get_height() * pop)))
         if pop != 1.0:
-            text, shadow = pygame.transform.smoothscale(text, size), pygame.transform.smoothscale(shadow, size)
+            text, shadow = gfx.smoothscale(text, size), gfx.smoothscale(shadow, size)
         alpha = int(255 * max(0.0, min(1.0, self.life / self.max_life * 2.0)))
         text.set_alpha(alpha)
         shadow.set_alpha(alpha)
@@ -47,17 +47,36 @@ class FloatingText:
 
 
 class SpriteCache:
-    """Rotated copies of the potato sprite, cached per whole degree."""
+    """Rotated copies of the potato sprite, cached per whole degree.
 
-    def __init__(self, sprite: pygame.Surface):
+    ``sprite`` is the logical-size picture; ``source`` (optional) is the same picture at its full resolution,
+    which is what sharp rendering shrinks to the real pixel size instead of enlarging ``sprite``.
+    """
+
+    def __init__(self, sprite: pygame.Surface, source: Optional[pygame.Surface] = None):
         self.sprite = sprite
+        self.source = source if source is not None else sprite
         self._rotated: dict[tuple[int, int], pygame.Surface] = {}
+        self._scale = 1.0
+        self._upright: Optional[pygame.Surface] = None
 
     def get(self, angle: float, alpha: int = 255) -> pygame.Surface:
+        scale = gfx.scale()
+        if scale != self._scale:  # the render scale changed: start over at the new size
+            self._rotated.clear()
+            self._upright = None
+            self._scale = scale
         key = (round(angle), alpha)
         surf = self._rotated.get(key)
         if surf is None:
-            surf = pygame.transform.rotate(self.sprite, key[0])
+            if gfx.active():
+                if self._upright is None:
+                    w, h = self.sprite.get_size()
+                    pixels = pygame.transform.smoothscale(self.source, (max(1, round(w * scale)), max(1, round(h * scale))))
+                    self._upright = gfx.Hi.adopt(pixels, scale, (w, h))
+                surf = gfx.rotate(self._upright, key[0])
+            else:
+                surf = pygame.transform.rotate(self.sprite, key[0])
             if alpha < 255:
                 surf.set_alpha(alpha)
             self._rotated[key] = surf
@@ -101,7 +120,7 @@ class View:
     oy: int = 0  # vertical offset of the 600px playfield inside the drawing surface
 
 
-_tint_cache: dict[tuple[int, int], pygame.Surface] = {}
+_tint_cache: dict[tuple[int, int], pygame.Surface] = gfx.scaled_cache({})
 DANGER = (200, 40, 60)
 
 
@@ -109,6 +128,9 @@ DANGER = (200, 40, 60)
 def _rendered(font: pygame.font.Font, text: str, color: tuple) -> pygame.Surface:
     """Font rendering is slow in the browser and HUD text rarely changes."""
     return font.render(text, True, color)
+
+
+gfx.on_scale_change(_rendered.cache_clear)
 
 
 def _text(screen: pygame.Surface, size: int, text: str, color, pos, anchor: str = "topleft", alpha: int = 255) -> None:
@@ -137,14 +159,14 @@ def _draw_out_of_bounds(screen: pygame.Surface, oy: int, t: float) -> None:
             continue
         tint = _tint_cache.get((width, band))
         if tint is None:
-            tint = pygame.Surface((width, band), pygame.SRCALPHA)
+            tint = gfx.surface((width, band), pygame.SRCALPHA)
             tint.fill((*DANGER, 78))
             _tint_cache[(width, band)] = tint
         screen.blit(tint, (0, top))
     shift = int(t * 40) % 30
     for edge in (oy - 1, bottom):  # dashed, slowly crawling boundary
         for x in range(-30 + shift, width, 30):
-            pygame.draw.line(screen, (255, 150, 150), (x, edge), (x + 18, edge), 3)
+            gfx.line(screen, (255, 150, 150), (x, edge), (x + 18, edge), 3)
 
 
 def draw_world(screen: pygame.Surface, v: View) -> None:
@@ -159,8 +181,8 @@ def draw_world(screen: pygame.Surface, v: View) -> None:
     for pipe in run.visible_pipes(width):
         x = int(pipe.x + scroll)
         bottom_y = int(pipe.bottom_top) + oy
-        pygame.draw.rect(screen, v.pipe_color, (x, 0, sim.PIPE_W, int(pipe.top_bottom) + oy))  # pipes run on past the field
-        pygame.draw.rect(screen, v.pipe_color, (x, bottom_y, sim.PIPE_W, height - bottom_y))
+        gfx.rect(screen, v.pipe_color, (x, 0, sim.PIPE_W, int(pipe.top_bottom) + oy))  # pipes run on past the field
+        gfx.rect(screen, v.pipe_color, (x, bottom_y, sim.PIPE_W, height - bottom_y))
 
     for p in run.visible_pickups(width):
         powerfx.draw_pickup(screen, p.x + scroll, p.y + oy, p.type_data, v.time)
@@ -225,12 +247,12 @@ def _draw_hud(screen: pygame.Surface, v: View) -> None:
         status = t("replay.paused") if info["paused"] else t("replay.playing")
         _text(screen, 18, t("replay.status", status=status, speed=info["speed"]), (255, 255, 0), (10, bottom - 30))
         bar = pygame.Rect(20, bottom - 50, width - 40, 10)
-        pygame.draw.rect(screen, (100, 100, 100), bar, border_radius=5)
+        gfx.rect(screen, (100, 100, 100), bar, border_radius=5)
         total = max(1, info["total"])
         progress = min(1.0, info["frame"] / total)
-        pygame.draw.rect(screen, (255, 255, 0), (bar.x, bar.y, int(bar.w * progress), bar.h), border_radius=5)
+        gfx.rect(screen, (255, 255, 0), (bar.x, bar.y, int(bar.w * progress), bar.h), border_radius=5)
         for frame in info["markers"]:
-            pygame.draw.circle(screen, WHITE, (int(bar.x + frame / total * bar.w), bar.y + 5), 2)
+            gfx.circle(screen, WHITE, (int(bar.x + frame / total * bar.w), bar.y + 5), 2)
         _text(screen, 18, t("replay.help"), WHITE, (width - 10, bottom - 30), "topright")
         return
     # Two stacked lines at the bottom centre: the control hint (first seconds only) above the records line.

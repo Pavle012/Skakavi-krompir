@@ -13,7 +13,7 @@ import math
 
 import pygame
 
-from game import display, fonts, fx
+from game import display, fonts, fx, gfx
 from game.i18n import t
 from shared import web
 
@@ -35,9 +35,9 @@ def get_screen() -> pygame.Surface:
 
 
 def draw_rounded_rect(surface, color, rect, radius=12, border=0, border_color=None):
-    pygame.draw.rect(surface, color, rect, border_radius=radius)
+    gfx.rect(surface, color, rect, border_radius=radius)
     if border and border_color:
-        pygame.draw.rect(surface, border_color, rect, width=border, border_radius=radius)
+        gfx.rect(surface, border_color, rect, width=border, border_radius=radius)
 
 
 
@@ -96,16 +96,16 @@ def draw_focus(surface, rect, radius=12, markers=False):
     pulse = 0.5 + 0.5 * math.sin(t * 6)
     pad = 3 + int(pulse * 2)
     ring = rect.inflate(pad * 2, pad * 2)
-    glow = pygame.Surface((ring.w + 16, ring.h + 16), pygame.SRCALPHA)
-    pygame.draw.rect(glow, (*FOCUS_GLOW, 70 + int(60 * pulse)), glow.get_rect(), width=8, border_radius=radius + 4)
+    glow = gfx.surface((ring.w + 16, ring.h + 16), pygame.SRCALPHA)
+    gfx.rect(glow, (*FOCUS_GLOW, 70 + int(60 * pulse)), glow.get_rect(), width=8, border_radius=radius + 4)
     surface.blit(glow, (ring.x - 8, ring.y - 8))
-    pygame.draw.rect(surface, FOCUS_COLOR, ring, width=3, border_radius=radius)
+    gfx.rect(surface, FOCUS_COLOR, ring, width=3, border_radius=radius)
     if markers:
         bob = int(pulse * 4)
         cy, size = rect.centery, 9
         left, right = rect.left - 16 - bob, rect.right + 16 + bob
-        pygame.draw.polygon(surface, FOCUS_COLOR, [(left - size, cy - size), (left - size, cy + size), (left + 2, cy)])
-        pygame.draw.polygon(surface, FOCUS_COLOR, [(right + size, cy - size), (right + size, cy + size), (right - 2, cy)])
+        gfx.polygon(surface, FOCUS_COLOR, [(left - size, cy - size), (left - size, cy + size), (left + 2, cy)])
+        gfx.polygon(surface, FOCUS_COLOR, [(right + size, cy - size), (right + size, cy + size), (right - 2, cy)])
 
 
 def union_rect(rects):
@@ -179,7 +179,7 @@ async def _text_input(title, prompt, default, password, max_len, hint):
         screen.blit(surf, (input_rect.x + 10, input_rect.y + (input_rect.h - surf.get_height()) // 2))
         if _blink(elapsed):
             cx = input_rect.x + 10 + surf.get_width() + 1
-            pygame.draw.line(screen, (255, 255, 255), (cx, input_rect.y + 6), (cx, input_rect.bottom - 6), 2)
+            gfx.line(screen, (255, 255, 255), (cx, input_rect.y + 6), (cx, input_rect.bottom - 6), 2)
 
         hint_surf = font(16).render(hint or t("input.hint"), True, (140, 140, 160))
         blit_center(screen, hint_surf, (box_rect.centerx, box_rect.bottom - 22))
@@ -310,7 +310,7 @@ async def _scrollable_list(title, rows, columns, action_buttons_per_row, close_l
         for (hdr, _), cw in zip(columns, col_widths):
             screen.blit(font(18).render(hdr, True, (160, 160, 200)), (hx, y + 8))
             hx += cw
-        pygame.draw.line(screen, (80, 80, 120), (content_x, y + HEADER_H - 2),
+        gfx.line(screen, (80, 80, 120), (content_x, y + HEADER_H - 2),
                          (content_x + content_w, y + HEADER_H - 2), 1)
         y += HEADER_H
 
@@ -322,10 +322,10 @@ async def _scrollable_list(title, rows, columns, action_buttons_per_row, close_l
             row_rect = pygame.Rect(content_x, ry, content_w, ROW_H - 2)
             focused = zone == "rows" and i == sel_row
             if focused:
-                pygame.draw.rect(screen, (62, 74, 128), row_rect, border_radius=6)
-                pygame.draw.rect(screen, FOCUS_GLOW, (row_rect.x, row_rect.y + 4, 4, row_rect.h - 8), border_radius=2)
+                gfx.rect(screen, (62, 74, 128), row_rect, border_radius=6)
+                gfx.rect(screen, FOCUS_GLOW, (row_rect.x, row_rect.y + 4, 4, row_rect.h - 8), border_radius=2)
             elif i % 2 == 0:
-                pygame.draw.rect(screen, (35, 35, 52), row_rect, border_radius=6)
+                gfx.rect(screen, (35, 35, 52), row_rect, border_radius=6)
             rx = content_x + (8 if focused else 0)
             for col_val, cw in zip(row, col_widths):
                 cell = font(16).render(str(col_val), True, (255, 255, 255) if focused else (220, 220, 220))
@@ -347,7 +347,7 @@ async def _scrollable_list(title, rows, columns, action_buttons_per_row, close_l
         if total_list_h > list_area_h:
             sb_h = max(30, int(list_area_h * list_area_h / total_list_h))
             sb_y = y + int(scroll_offset / total_list_h * list_area_h)
-            pygame.draw.rect(screen, (100, 100, 140), (box_rect.right - 10, sb_y, 6, sb_h), border_radius=3)
+            gfx.rect(screen, (100, 100, 140), (box_rect.right - 10, sb_y, 6, sb_h), border_radius=3)
 
         labels = [(fb["label"], fb.get("color", (52, 80, 160)), fb.get("hover", (70, 100, 190))) for fb in footer]
         labels.append((close_label, (110, 40, 40), (150, 60, 50)))
@@ -458,7 +458,7 @@ def _control_rects(d, item_rect):
 
 def _arrow(screen, rect, glyph, mouse, val_font):
     hovered = rect.collidepoint(mouse)
-    pygame.draw.rect(screen, (80, 80, 120) if hovered else (55, 55, 85), rect, border_radius=6)
+    gfx.rect(screen, (80, 80, 120) if hovered else (55, 55, 85), rect, border_radius=6)
     blit_center(screen, val_font.render(glyph, True, (255, 255, 255)), rect.center)
 
 
@@ -597,15 +597,15 @@ async def _settings_screen(settings_defs, current_values):
             if kind == "section":
                 lbl = font(16).render(d.get("label", ""), True, (150, 150, 200))
                 screen.blit(lbl, (item_rect.x, iy + (_SECTION_H - lbl.get_height()) // 2))
-                pygame.draw.line(screen, (70, 70, 110), (item_rect.x, iy + _SECTION_H - 4),
+                gfx.line(screen, (70, 70, 110), (item_rect.x, iy + _SECTION_H - 4),
                                  (item_rect.right, iy + _SECTION_H - 4), 1)
                 continue
 
             focused = index == focus
             row_rect = pygame.Rect(box_rect.x + 8, iy + 3, box_w - 16, h - 6)
             if focused:
-                pygame.draw.rect(screen, (50, 58, 105), row_rect, border_radius=6)
-                pygame.draw.rect(screen, FOCUS_GLOW, (row_rect.x, row_rect.y + 5, 4, row_rect.h - 10), border_radius=2)
+                gfx.rect(screen, (50, 58, 105), row_rect, border_radius=6)
+                gfx.rect(screen, FOCUS_GLOW, (row_rect.x, row_rect.y + 5, 4, row_rect.h - 10), border_radius=2)
             lbl = font(20).render(d["label"], True, (255, 255, 255) if focused else (210, 210, 210))
             screen.blit(lbl, (item_rect.x + (4 if focused else 0), iy + (_ITEM_H - lbl.get_height()) // 2))
 
@@ -616,7 +616,7 @@ async def _settings_screen(settings_defs, current_values):
 
             if kind == "bool":
                 on = _is_true(val)
-                pygame.draw.rect(screen, (46, 160, 90) if on else (80, 30, 30), rects["toggle"], border_radius=14)
+                gfx.rect(screen, (46, 160, 90) if on else (80, 30, 30), rects["toggle"], border_radius=14)
                 blit_center(screen, val_font.render(t("common.on") if on else t("common.off"), True, (255, 255, 255)),
                             rects["toggle"].center)
             elif kind == "select":
@@ -637,9 +637,9 @@ async def _settings_screen(settings_defs, current_values):
                     frac = max(0.0, min(1.0, (float(val) - mi) / (ma - mi)))
                 except (TypeError, ValueError, ZeroDivisionError):
                     frac = 0.0
-                pygame.draw.rect(screen, (60, 60, 80), sl, border_radius=6)
-                pygame.draw.rect(screen, (100, 180, 255), (sl.x, sl.y, int(sl.w * frac), sl.h), border_radius=6)
-                pygame.draw.circle(screen, (200, 220, 255), (sl.x + int(sl.w * frac), sl.centery), 8)
+                gfx.rect(screen, (60, 60, 80), sl, border_radius=6)
+                gfx.rect(screen, (100, 180, 255), (sl.x, sl.y, int(sl.w * frac), sl.h), border_radius=6)
+                gfx.circle(screen, (200, 220, 255), (sl.x + int(sl.w * frac), sl.centery), 8)
                 try:
                     shown = f"{float(val):.2f}"
                 except (TypeError, ValueError):
@@ -647,12 +647,12 @@ async def _settings_screen(settings_defs, current_values):
                 screen.blit(val_font.render(shown, True, (220, 220, 100)), (sl.x - 52, iy + (_ITEM_H - 20) // 2))
             elif kind == "action":
                 r = rects["action"]
-                pygame.draw.rect(screen, (70, 70, 130) if focused else (50, 50, 100), r, border_radius=8)
+                gfx.rect(screen, (70, 70, 130) if focused else (50, 50, 100), r, border_radius=8)
                 blit_center(screen, font(16).render(d.get("btn_label", "…"), True, (255, 255, 255)), r.center)
             elif kind == "key":
                 r = rects["key"]
                 waiting = capturing == key
-                pygame.draw.rect(screen, (150, 110, 40) if waiting else ((70, 70, 130) if focused else (50, 50, 100)),
+                gfx.rect(screen, (150, 110, 40) if waiting else ((70, 70, 130) if focused else (50, 50, 100)),
                                  r, border_radius=8)
                 label = t("settings.press_key") if waiting else str(val).upper()
                 blit_center(screen, font(16).render(label, True, (255, 255, 255)), r.center)
@@ -663,7 +663,7 @@ async def _settings_screen(settings_defs, current_values):
         if total_h > area_h:
             sb_h = max(30, int(area_h * area_h / total_h))
             sb_y = top + int(scroll_offset / total_h * area_h)
-            pygame.draw.rect(screen, (100, 100, 140), (box_rect.right - 10, sb_y, 6, sb_h), border_radius=3)
+            gfx.rect(screen, (100, 100, 140), (box_rect.right - 10, sb_y, 6, sb_h), border_radius=3)
 
         draw_button(screen, close_rect, t("common.close"), (110, 40, 40), (150, 60, 50),
                     1.0 if focus == -2 else 0.0, 16)

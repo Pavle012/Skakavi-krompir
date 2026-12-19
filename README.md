@@ -38,6 +38,10 @@ Options: `--data-dir PATH` keeps settings, scores and replays in a custom folder
   `1x` is pixel-for-pixel, then `1.5x`, `2x`, ... up to `4x` in 0.5 steps (the window resizes to match), or
   *Fit window* for the old stretch-to-fit behaviour. The playfield is always 600 px tall (extra height shows
   out-of-bounds bands) and the view is capped at 1600x1200, so nobody gets a big vision advantage.
+  Every scale is drawn **sharp**: the canvas holds the window's real pixels and text, shapes and the potato are
+  rendered at that size (see `game/gfx.py`) instead of a small picture being magnified.
+  In the browser, *Settings > Sharp graphics* (on by default) does the same: the page is drawn at its real
+  pixel size, up to about full HD; turn it off on a slow computer to get the old small, stretched canvas back.
 - **Rising Oil**: a platformer mode, solo (daily level, local best) or a multiplayer race. Climb out of the fryer
   with wall-jumps, grab rockets, shields and sabotage pickups; the last potato out of the oil wins the round and
   three rounds take the match. In a lobby the host picks it with *Change mode*.

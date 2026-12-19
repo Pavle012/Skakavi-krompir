@@ -22,6 +22,7 @@ from game import (
     display,
     fonts,
     fx,
+    gfx,
     menus,
     mpview,
     namecheck,
@@ -134,21 +135,21 @@ class App:
 
     def _create_display(self) -> None:
         s = settings.load()
-        display.init(fullscreen=bool(s["fullscreen"]), scale=float(s["ui_scale"]))
+        display.init(fullscreen=bool(s["fullscreen"]), scale=float(s["ui_scale"]), sharp=bool(s["sharp"]))
 
     def _load_potato(self) -> None:
         image = pygame.image.load(dependencies.get_potato_path()).convert_alpha()
         self.potato = pygame.transform.smoothscale(image, (sim.SPRITE_W, sim.SPRITE_H))
         pygame.display.set_icon(self.potato)
-        self.sprites = render.SpriteCache(self.potato)
+        self.sprites = render.SpriteCache(self.potato, source=image)
         self.potato_png = mpview.encode_skin(self.potato)
         try:  # players who didn't send a skin are drawn with the bundled potato, never with ours
-            default = pygame.image.load(dependencies.resource_path("assets/potato.png")).convert_alpha()
-            default = pygame.transform.smoothscale(default, (sim.SPRITE_W, sim.SPRITE_H))
+            default_full = pygame.image.load(dependencies.resource_path("assets/potato.png")).convert_alpha()
+            default = pygame.transform.smoothscale(default_full, (sim.SPRITE_W, sim.SPRITE_H))
         except (pygame.error, FileNotFoundError):
-            default = self.potato
+            default_full, default = image, self.potato
         self.default_potato = default
-        self.remote_skins = mpview.RemoteSkins(render.SpriteCache(default))
+        self.remote_skins = mpview.RemoteSkins(render.SpriteCache(default, source=default_full))
 
     def _load_sounds(self) -> None:
         for stem in ("jump", "death", "score", "powerup"):
@@ -192,6 +193,7 @@ class App:
         self._load_potato()
         self.menu_bg = None  # rebuilt for the current canvas size
         display.set_scale(float(s["ui_scale"]))
+        display.set_sharp(bool(s["sharp"]))
         display.set_fullscreen(bool(s["fullscreen"]))
 
     def toggle_fullscreen(self) -> None:
@@ -500,7 +502,7 @@ class App:
                 pygame_ui.dim_overlay(cv, 90)
                 scale = 1.6 - 0.6 * fx.ease_out_cubic(elapsed / 0.4)
                 surf = pygame_ui.font(120).render(str(number), True, (255, 255, 255))
-                surf = pygame.transform.smoothscale(surf, (int(surf.get_width() * scale), int(surf.get_height() * scale)))
+                surf = gfx.smoothscale(surf, (int(surf.get_width() * scale), int(surf.get_height() * scale)))
                 surf.set_alpha(int(255 * (1 - fx.clamp01((elapsed - 0.5) / 0.25))))
                 pygame_ui.blit_center(cv, surf, cv.get_rect().center)
                 display.present()
@@ -750,12 +752,12 @@ class App:
                 if name == "speed":
                     pygame_ui.blit_center(canvas, pygame_ui.font(18).render(f"{replay_speed:g}x", True, white), (cx, cy))
                 elif name == "play" and replay_paused:
-                    pygame.draw.polygon(canvas, white, [(cx - 7, cy - 11), (cx - 7, cy + 11), (cx + 11, cy)])
+                    gfx.polygon(canvas, white, [(cx - 7, cy - 11), (cx - 7, cy + 11), (cx + 11, cy)])
                 elif name == "play":
-                    pygame.draw.rect(canvas, white, (cx - 9, cy - 9, 18, 18))
+                    gfx.rect(canvas, white, (cx - 9, cy - 9, 18, 18))
                 else:  # pause
-                    pygame.draw.rect(canvas, white, (cx - 9, cy - 11, 6, 22))
-                    pygame.draw.rect(canvas, white, (cx + 3, cy - 11, 6, 22))
+                    gfx.rect(canvas, white, (cx - 9, cy - 11, 6, 22))
+                    gfx.rect(canvas, white, (cx + 3, cy - 11, 6, 22))
 
         def fast_forward(target: int) -> None:
             nonlocal run, acc

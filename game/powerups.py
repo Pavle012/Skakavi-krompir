@@ -4,6 +4,8 @@ import random
 
 import pygame
 
+from game import gfx
+
 
 class Powerup:
     def __init__(self, x, y, type_data):
@@ -26,9 +28,9 @@ class Powerup:
 
         # Only draw if on screen
         if screen_x > -50 and screen_x < 1000: # Assuming 800 width + buffer
-             pygame.draw.rect(screen, self.color, draw_rect, border_radius=15)
+             gfx.rect(screen, self.color, draw_rect, border_radius=15)
              center = draw_rect.center
-             pygame.draw.circle(screen, (255, 255, 255), center, 5)
+             gfx.circle(screen, (255, 255, 255), center, 5)
 
 class PowerupManager:
     def __init__(self, assets_dir):

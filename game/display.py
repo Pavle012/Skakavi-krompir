@@ -3,7 +3,13 @@
 Like before version 3, the game is drawn at the window's real resolution: one canvas pixel is
 one screen pixel at scale 1, and a larger window simply shows more of the world instead of
 stretching a small picture. The *render scale* setting zooms everything (1x, 1.5x, 2x, ... or
-"fit window"): the canvas is ``window size / scale`` and is magnified when presented.
+"fit window"): the canvas is ``window size / scale`` *logical* pixels. Game code keeps drawing in those
+logical pixels, but at any scale other than 1 the canvas is a ``gfx.Hi`` surface holding the window's real
+pixels, so the result is sharp instead of a small picture magnified (see ``game/gfx.py``).
+
+In the browser the page used to stretch a small canvas to fit the window. The *Sharp graphics* setting
+(on by default) now sizes the window to the browser's real pixels (capped at ``WEB_MAX_PIXELS``, since
+weak computers cannot fill much more than full HD) and draws sharply, like on the desktop.
 
 * The playfield is always ``sim.HEIGHT`` (600) logical pixels tall and starts at the left edge of
   the canvas, vertically centred (``field_offset``); extra width shows more of the course ahead and
@@ -18,6 +24,7 @@ Always use ``events()`` / ``mouse_pos()`` instead of ``pygame.event.get()`` /
 
 from __future__ import annotations
 
+import math
 import time
 from collections import deque
 from collections.abc import Callable
@@ -25,12 +32,14 @@ from typing import NamedTuple, Optional
 
 import pygame
 
-from game import fonts, sim
+from game import fonts, gfx, sim
 from shared import web
 
 BASE = (sim.WIDTH, sim.HEIGHT)
 MAX_CANVAS = (3840, 2160)  # a 4K window at scale 1 still gets a full-size canvas
 BAR_COLOR = (12, 12, 22)
+WEB_MAX_PIXELS = 1920 * 1080  # a sharp browser window is drawn with at most this many pixels
+WEB_SHARP_SETTING = 99.0      # "as large as fits": the scale is then just what fits the window (see compute_plan)
 
 
 class Plan(NamedTuple):
@@ -75,6 +84,7 @@ _canvas: Optional[pygame.Surface] = None
 _scaled: Optional[pygame.Surface] = None
 _plan = compute_plan(BASE, 1.0)
 _setting = 1.0
+_sharp = True  # browser only: size the window to the real pixels instead of letting the page stretch it
 _version = 0
 _windowed_size = BASE
 _fullscreen = False
@@ -83,15 +93,16 @@ _fullscreen = False
 # ---------------------------------------------------------------------------
 # Window / canvas management
 # ---------------------------------------------------------------------------
-def init(fullscreen: bool = False, scale: float = 1.0) -> pygame.Surface:
+def init(fullscreen: bool = False, scale: float = 1.0, sharp: bool = True) -> pygame.Surface:
     """Create the (resizable) window and the canvas."""
-    global _canvas, _fullscreen, _setting, _windowed_size
+    global _canvas, _fullscreen, _setting, _sharp, _windowed_size
+    _sharp = sharp
     if web.IS_WEB:
-        fullscreen, scale = False, 1.0
+        fullscreen, scale = False, _web_setting()
     _setting = scale
     _fullscreen = False
     _canvas = None
-    _windowed_size = web_window_size(web.window_size()) if web.IS_WEB else _window_size_for(scale)
+    _windowed_size = _web_window() if web.IS_WEB else _window_size_for(scale)
     _open_window(False)
     _sync()
     if fullscreen:
@@ -105,6 +116,37 @@ def web_window_size(browser: tuple[int, int]) -> tuple[int, int]:
     if aspect >= BASE[0] / BASE[1]:
         return min(2400, round(BASE[1] * aspect)), BASE[1]
     return BASE[0], min(2400, round(BASE[0] / aspect))
+
+
+def web_pixel_size(browser: tuple[int, int], ratio: float) -> tuple[int, int]:
+    """The browser window in real device pixels, shrunk to at most ``WEB_MAX_PIXELS`` (the page stretches the rest)."""
+    w, h = max(1, browser[0]) * max(0.5, ratio), max(1, browser[1]) * max(0.5, ratio)
+    if w * h > WEB_MAX_PIXELS:
+        k = math.sqrt(WEB_MAX_PIXELS / (w * h))
+        w, h = w * k, h * k
+    return max(1, round(w)), max(1, round(h))
+
+
+def _web_setting() -> float:
+    return WEB_SHARP_SETTING if _sharp else 1.0
+
+
+def _web_window() -> tuple[int, int]:
+    if _sharp:
+        return web_pixel_size(web.window_size(), web.pixel_ratio())
+    return web_window_size(web.window_size())
+
+
+def set_sharp(enabled: bool) -> None:
+    """Browser only: switch between sharp full-resolution drawing and the small stretched canvas."""
+    global _sharp, _setting, _windowed_size
+    if not web.IS_WEB or enabled == _sharp:
+        return
+    _sharp = enabled
+    _setting = _web_setting()
+    _windowed_size = _web_window()
+    _open_window(False)
+    _sync()
 
 
 def _window_size_for(scale: float) -> tuple[int, int]:
@@ -126,8 +168,15 @@ def _sync() -> None:
     global _canvas, _plan, _scaled, _version
     window = pygame.display.get_surface()
     plan = compute_plan(window.get_size(), _setting)
-    if _canvas is None or _canvas.get_size() != (plan.canvas_w, plan.canvas_h):
-        _canvas = pygame.Surface((plan.canvas_w, plan.canvas_h)).convert()
+    sharp = abs(plan.scale - 1.0) > 1e-3  # any other scale: draw with the window's real pixels (see gfx)
+    gfx.set_scale(plan.scale if sharp else 1.0)
+    if (_canvas is None or _canvas.get_size() != (plan.canvas_w, plan.canvas_h)
+            or isinstance(_canvas, gfx.Hi) != sharp or (sharp and _canvas.scale != gfx.scale())):
+        if sharp:
+            _canvas = gfx.Hi((plan.out_w, plan.out_h), 0, plan.scale, physical=True)
+            _canvas.lsize = (plan.canvas_w, plan.canvas_h)
+        else:
+            _canvas = pygame.Surface((plan.canvas_w, plan.canvas_h)).convert()
         _canvas.fill(BAR_COLOR)
         _version += 1
     if (plan.out_w, plan.out_h) != (_plan.out_w, _plan.out_h):
@@ -193,10 +242,10 @@ def present() -> None:
     window = pygame.display.get_surface()
     plan = _plan
     cv = canvas()
-    if plan.ox or plan.oy:
+    if (plan.out_w, plan.out_h) != window.get_size():  # bars (or a rounding sliver) around the canvas
         window.fill(BAR_COLOR)
-    if (plan.out_w, plan.out_h) == cv.get_size():
-        window.blit(cv, (plan.ox, plan.oy))
+    if isinstance(cv, gfx.Hi) or (plan.out_w, plan.out_h) == cv.get_size():
+        window.blit(cv, (plan.ox, plan.oy))  # a sharp canvas already holds the window's pixels
     else:
         if _scaled is None or _scaled.get_size() != (plan.out_w, plan.out_h):
             _scaled = pygame.Surface((plan.out_w, plan.out_h)).convert()
@@ -224,7 +273,7 @@ def _web_frame() -> None:
     _frames += 1
     if _frames % 30:
         return
-    size = web_window_size(web.window_size())
+    size = _web_window()
     if size != _windowed_size:
         _windowed_size = size
         _open_window(False)

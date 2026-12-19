@@ -15,7 +15,7 @@ from typing import Optional
 
 import pygame
 
-from game import fonts, settings, sim
+from game import fonts, gfx, settings, sim
 
 _rng = random.Random()
 
@@ -54,11 +54,13 @@ class Layer:
     def __init__(self) -> None:
         self.surface: Optional[pygame.Surface] = None
         self.areas: list[pygame.Rect] = []
+        self._scale = 1.0
 
     def begin(self, screen: pygame.Surface, rects: list[pygame.Rect]) -> pygame.Surface:
         """Clear the areas about to be drawn. Everything drawn must lie inside ``rects``."""
-        if self.surface is None or self.surface.get_size() != screen.get_size():
-            self.surface = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+        if self.surface is None or self.surface.get_size() != screen.get_size() or self._scale != gfx.scale():
+            self._scale = gfx.scale()
+            self.surface = gfx.surface(screen.get_size(), pygame.SRCALPHA)
         bounds = self.surface.get_rect()
         self.areas = [r for r in _merge([r.clip(bounds) for r in rects]) if r.w and r.h]
         for area in self.areas:
@@ -142,7 +144,7 @@ class PopIn:
         w, h = screen.get_size()
         frame = screen.copy()
         screen.fill((0, 0, 0))
-        scaled = pygame.transform.smoothscale(frame, (max(1, int(w * scale)), max(1, int(h * scale))))
+        scaled = gfx.smoothscale(frame, (max(1, int(w * scale)), max(1, int(h * scale))))
         scaled.set_alpha(int(255 * e))
         screen.blit(scaled, scaled.get_rect(center=(w // 2, h // 2)))
 
@@ -186,16 +188,16 @@ def draw_wave_title(screen: pygame.Surface, text: str, center: tuple[int, int], 
 # --------------------------------------------------------------------------
 # Animated menu background
 # --------------------------------------------------------------------------
-_sky_cache: dict[tuple[int, int], pygame.Surface] = {}
+_sky_cache: dict[tuple[int, int], pygame.Surface] = gfx.scaled_cache({})
 
 
 def _sky(width: int, height: int) -> pygame.Surface:
     key = (width, height)
     if key not in _sky_cache:
-        surf = pygame.Surface(key)
+        surf = gfx.surface((width, height))
         top, bottom = (40, 150, 225), (150, 220, 248)
         for y in range(height):
-            pygame.draw.line(surf, lerp_color(top, bottom, y / height), (0, y), (width, y))
+            gfx.line(surf, lerp_color(top, bottom, y / height), (0, y), (width, y))
         _sky_cache[key] = surf
     return _sky_cache[key]
 
@@ -210,9 +212,9 @@ class AmbientBackground:
         self.clouds = [[_rng.uniform(0, width), _rng.uniform(20, height * 0.45), s, sp, shade]
                        for s, sp, shade in ((0.6, 6, (214, 236, 250)), (0.9, 11, (232, 244, 254)),
                                             (1.3, 18, (246, 251, 255))) for _ in range(3)]
+        self._potato = potato
+        self._sprite_scale = -1.0
         self.sprite: Optional[pygame.Surface] = None
-        if potato is not None:
-            self.sprite = pygame.transform.smoothscale(potato, (36, max(1, int(36 * potato.get_height() / potato.get_width()))))
         # x, y, phase, speed, sway
         self.potatoes = [[_rng.uniform(0, width), _rng.uniform(0, height), _rng.uniform(0, 6.28),
                           _rng.uniform(14, 30), _rng.uniform(10, 28)] for _ in range(6)]
@@ -235,24 +237,33 @@ class AmbientBackground:
         for x in range(0, self.w + 24, 24):
             pts.append((x, base + math.sin((x + self.t * speed) / wavelength) * amp))
         pts.append((self.w, self.h))
-        pygame.draw.polygon(screen, color, pts)
+        gfx.polygon(screen, color, pts)
+
+    def _make_sprite(self) -> None:
+        """The small drifting potato, redone whenever the render scale changes so it stays sharp."""
+        self._sprite_scale = gfx.scale()
+        potato = self._potato
+        if potato is not None:
+            self.sprite = gfx.sharp(potato, (36, max(1, int(36 * potato.get_height() / potato.get_width()))))
 
     def draw(self, screen: pygame.Surface) -> None:
+        if self._sprite_scale != gfx.scale():
+            self._make_sprite()
         screen.blit(_sky(self.w, self.h), (0, 0))
         for x, y, phase in self.sparkles:
             glow = (math.sin(self.t * 1.6 + phase) + 1) / 2
             if glow > 0.55:
                 r = 1 + int(glow * 2)
-                pygame.draw.circle(screen, (255, 255, 255), (int(x), int(y)), r)
+                gfx.circle(screen, (255, 255, 255), (int(x), int(y)), r)
         for cx, cy, scale, _, shade in self.clouds:
             for dx, dy, r in ((0, 0, 26), (24, -10, 32), (52, 0, 26), (26, 8, 28)):
-                pygame.draw.circle(screen, shade, (int(cx + dx * scale), int(cy + dy * scale)), int(r * scale))
+                gfx.circle(screen, shade, (int(cx + dx * scale), int(cy + dy * scale)), int(r * scale))
         self._hills(screen, self.h * 0.84, 18, 90, 14, (96, 178, 120))
         self._hills(screen, self.h * 0.90, 14, 60, 26, (62, 150, 96))
         if self.sprite is not None:
             for x, y, phase, _, sway in self.potatoes:
                 px = x + math.sin(self.t * 0.8 + phase) * sway
-                img = self.sprite if lite() else pygame.transform.rotate(self.sprite, math.sin(self.t + phase) * 25)
+                img = self.sprite if lite() else gfx.rotate(self.sprite, math.sin(self.t + phase) * 25)
                 screen.blit(img, img.get_rect(center=(int(px), int(y))))
 
 
@@ -285,6 +296,8 @@ class RecordCelebration:
         self.t = 0.0
         self.origin = center
         self.potato = potato
+        self._hi_potato: Optional[pygame.Surface] = None
+        self._hi_scale = -1.0
         self.label = label
         self.sublabel = sublabel
         self.on_burst = on_burst
@@ -358,12 +371,19 @@ class RecordCelebration:
         fade = clamp01((self.t - (self.DURATION - 0.5)) / 0.5)
         return x, y, angle, int(255 * (1 - fade))
 
+    def _potato_image(self) -> pygame.Surface:
+        """The potato at the current render scale (redone when the scale changes)."""
+        if self._hi_potato is None or self._hi_scale != gfx.scale():
+            self._hi_scale = gfx.scale()
+            self._hi_potato = gfx.sharp(self.potato, self.potato.get_size())
+        return self._hi_potato
+
     def draw_lite(self, screen: pygame.Surface) -> None:
         for s in self.sparks[::2]:
-            pygame.draw.circle(screen, s.color, (int(s.x), int(s.y + self.oy)), max(2, int(s.size / 2)))
+            gfx.circle(screen, s.color, (int(s.x), int(s.y + self.oy)), max(2, int(s.size / 2)))
         px, py, angle, alpha = self.potato_pose()
         if alpha > 60:
-            img = pygame.transform.rotate(self.potato, angle)
+            img = gfx.rotate(self._potato_image(), angle)
             screen.blit(img, img.get_rect(center=(px, py + self.oy)))
         if self.t > 0.45:
             x, y = screen.get_width() // 2, self.oy + int(sim.HEIGHT * 0.62)
@@ -399,22 +419,22 @@ class RecordCelebration:
                 radius = int(30 + age * 520)
                 alpha = int(220 * (1 - age / 0.9))
                 col = (*self._theme(start), alpha)
-                pygame.draw.circle(overlay, col, (int(rx), int(ry + self.oy)), radius, max(2, int(8 * (1 - age / 0.9))))
+                gfx.circle(overlay, col, (int(rx), int(ry + self.oy)), radius, max(2, int(8 * (1 - age / 0.9))))
 
         # Sparks and confetti.
         for s in self.sparks:
             a = int(255 * clamp01(s.life / s.max_life))
             if s.kind == "spark":
                 tail = (s.x - s.vx * 0.04, s.y + self.oy - s.vy * 0.04)
-                pygame.draw.line(overlay, (*s.color, a), tail, (s.x, s.y + self.oy), max(2, int(s.size / 2)))
-                pygame.draw.circle(overlay, (*s.color, a), (int(s.x), int(s.y + self.oy)), max(2, int(s.size / 2)))
+                gfx.line(overlay, (*s.color, a), tail, (s.x, s.y + self.oy), max(2, int(s.size / 2)))
+                gfx.circle(overlay, (*s.color, a), (int(s.x), int(s.y + self.oy)), max(2, int(s.size / 2)))
             else:
                 size = s.size
                 dx, dy = math.cos(s.angle) * size, math.sin(s.angle) * size
                 ys = s.y + self.oy
                 pts = [(s.x - dx, ys - dy * 0.4), (s.x + dx, ys + dy * 0.4),
                        (s.x + dx * 0.6, ys + dy * 0.4 + size * 0.5), (s.x - dx * 0.6, ys - dy * 0.4 + size * 0.5)]
-                pygame.draw.polygon(overlay, (*s.color, a), pts)
+                gfx.polygon(overlay, (*s.color, a), pts)
 
         self.layer.end(screen, (sx, sy))
         if self.t < 0.25:  # initial white flash
@@ -427,15 +447,15 @@ class RecordCelebration:
             if self.t < 0.3:
                 pulse = 1.0 + 0.25 * (self.t / 0.3)
             size = (int(self.potato.get_width() * pulse), int(self.potato.get_height() * pulse))
-            img = pygame.transform.rotate(pygame.transform.smoothscale(self.potato, size), angle)
+            img = gfx.rotate(gfx.sharp(self.potato, size), angle)
             img.set_alpha(alpha)
             # Glow behind the potato.
             side = int(max(img.get_width(), img.get_height()) * 2.4)
-            glow = pygame.Surface((side, side), pygame.SRCALPHA)
+            glow = gfx.surface((side, side), pygame.SRCALPHA)
             glow_color = self._theme(0.3)
             for step in range(7):  # concentric translucent discs approximate a soft radial glow
                 radius = int(side / 2 * (1 - step / 7))
-                pygame.draw.circle(glow, (*glow_color, 16), glow.get_rect().center, radius)
+                gfx.circle(glow, (*glow_color, 16), glow.get_rect().center, radius)
             glow.set_alpha(alpha)
             screen.blit(glow, glow.get_rect(center=(px + sx, py + self.oy + sy)))
             screen.blit(img, img.get_rect(center=(px + sx, py + self.oy + sy)))
@@ -456,8 +476,8 @@ class RecordCelebration:
         text = base.render(self.label, True, color)
         shadow = base.render(self.label, True, (20, 20, 40))
         size = (max(1, int(text.get_width() * scale * pulse)), max(1, int(text.get_height() * scale * pulse)))
-        text = pygame.transform.smoothscale(text, size)
-        shadow = pygame.transform.smoothscale(shadow, size)
+        text = gfx.smoothscale(text, size)
+        shadow = gfx.smoothscale(shadow, size)
         text.set_alpha(alpha)
         shadow.set_alpha(alpha)
         cx, cy = w // 2, self.oy + int(sim.HEIGHT * 0.62)
