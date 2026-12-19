@@ -252,7 +252,7 @@ def present() -> None:
         pygame.transform.smoothscale(cv, (plan.out_w, plan.out_h), _scaled)
         window.blit(_scaled, (plan.ox, plan.oy))
     if show_fps:
-        _draw_fps()
+        _draw_fps(window)  # on the window itself: the canvas was already copied out, and most screens redraw it
     pygame.display.flip()
     if web.IS_WEB:
         web.end_frame()
@@ -284,8 +284,8 @@ _times: deque[float] = deque(maxlen=40)
 _fps_label: Optional[pygame.Surface] = None
 
 
-def _draw_fps() -> None:
-    """Frame rate in the bottom-left corner, averaged over the last frames."""
+def _draw_fps(target: pygame.Surface) -> None:
+    """Frame rate in the bottom-left corner of `target` (the window), averaged over the last frames."""
     global _fps_label
     now = time.perf_counter()
     if _times and now - _times[-1] > 1.0:  # just came back from a pause or a dialog
@@ -296,8 +296,7 @@ def _draw_fps() -> None:
     if _fps_label is None or len(_times) % 10 == 0 or int(now * 4) != int(_times[-2] * 4):
         rate = (len(_times) - 1) / (now - _times[0])
         _fps_label = fonts.font(16).render(f"{rate:.0f} FPS", True, (255, 255, 255), (20, 20, 35))
-    screen = canvas()
-    screen.blit(_fps_label, (6, screen.get_height() - _fps_label.get_height() - 6))
+    target.blit(_fps_label, (6, target.get_height() - _fps_label.get_height() - 6))
 
 
 def mouse_pos() -> tuple[int, int]:

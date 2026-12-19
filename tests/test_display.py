@@ -110,6 +110,24 @@ class RuntimeTests(unittest.TestCase):
         display.set_fullscreen(False)
         self.assertEqual(self.pygame.display.get_surface().get_size(), (1200, 900))
 
+    def test_fps_counter_shows_even_when_the_canvas_is_cleared_every_frame(self):
+        """Regression (#28): the counter used to be drawn on the canvas after it was copied to the window."""
+        display.show_fps = True
+        display._times.clear()
+        display._fps_label = None
+        try:
+            for _ in range(3):
+                display.canvas().fill((0, 0, 0))  # gameplay and most menus redraw everything each frame
+                display.present()
+            window = self.pygame.display.get_surface()
+            h = window.get_height()
+            corner = [window.get_at((x, y))[:3] for x in range(6, 30) for y in range(h - 24, h - 6)]
+            self.assertTrue(any(c != (0, 0, 0) for c in corner))
+        finally:
+            display.show_fps = False
+            display._times.clear()
+            display._fps_label = None
+
 
 if __name__ == "__main__":
     unittest.main()
