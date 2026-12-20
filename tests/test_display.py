@@ -103,6 +103,35 @@ class RuntimeTests(unittest.TestCase):
         display.set_scale(1.0)
         self.assertEqual(self.pygame.display.get_surface().get_size(), (800, 600))
 
+    def test_frame_phase_timing_is_collected_while_the_fps_counter_shows(self):
+        display.show_fps = True
+        for d in (display._wait, display._work, display._flip):
+            d.clear()
+        display._mark_events = display._mark_present_end = 0.0
+        try:
+            for _ in range(4):
+                display.events()
+                display.canvas().fill((0, 0, 0))
+                display.present()
+            self.assertGreaterEqual(len(display._work), 3)
+            self.assertGreaterEqual(len(display._flip), 3)
+            self.assertGreaterEqual(len(display._wait), 2)
+            self.assertIn("work", display._phase_text())
+        finally:
+            display.show_fps = False
+            for d in (display._wait, display._work, display._flip):
+                d.clear()
+            display._mark_events = display._mark_present_end = 0.0
+            display._times.clear()
+            display._fps_label = None
+
+    def test_no_timing_is_collected_while_the_fps_counter_is_off(self):
+        for d in (display._wait, display._work, display._flip):
+            d.clear()
+        display.events()
+        display.present()
+        self.assertEqual((len(display._wait), len(display._work), len(display._flip)), (0, 0, 0))
+
     def test_fullscreen_round_trip_restores_the_window(self):
         display.set_scale(1.5)
         display.set_fullscreen(True)

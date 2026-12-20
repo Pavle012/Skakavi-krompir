@@ -472,3 +472,68 @@ class ServerPresenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AsyncPollingTests(unittest.TestCase):
+    """The browser's polls must not block a frame: they are awaited instead of called."""
+
+    def test_poller_awaits_an_async_fetch_in_the_browser(self):
+        async def run():
+            async def fetch():
+                await asyncio.sleep(0)
+                return state(players=[player("bob")])
+
+            with mock.patch.object(social.web, "IS_WEB", True):
+                poller = social.Poller(fetch, 0.01)
+                for _ in range(20):
+                    await asyncio.sleep(0.01)
+                    if poller.value:
+                        break
+                poller.stop()
+                return poller.value
+
+        self.assertEqual(asyncio.run(run())["players"][0]["name"], "bob")
+
+    def test_poller_still_takes_a_plain_function_in_the_browser(self):
+        async def run():
+            with mock.patch.object(social.web, "IS_WEB", True):
+                poller = social.Poller(lambda: [1, 2], 0.01)
+                await asyncio.sleep(0.03)
+                poller.stop()
+                return poller.value
+
+        self.assertEqual(asyncio.run(run()), [1, 2])
+
+    def test_hub_polls_with_the_async_request_in_the_browser(self):
+        with mock.patch.object(social.web, "IS_WEB", True):
+            self.assertIs(social.Hub()._fetch, friends_client.lobby_state_async)
+        with mock.patch.object(social.web, "IS_WEB", False):
+            self.assertIs(social.Hub()._fetch, friends_client.lobby_state)
+
+    def test_async_requests_give_the_same_answers_as_the_blocking_ones(self):
+        async def fake(method, path, payload=None, params=None):
+            return {"/lobby/state": (200, {"players": [{"name": "bob"}], "requests": "nope"}),
+                    "/chat": (200, [{"text": "hi"}]),
+                    "/players/bob/skin": (200, {"skin": "h1", "data": "cG5n"})}.get(path, (200, {}))
+
+        async def run():
+            with mock.patch.object(friends_client, "request_async", fake):
+                return (await friends_client.lobby_state_async(), await friends_client.list_chat_async(),
+                        await friends_client.player_skin_async("bob"), await friends_client.upload_skin_async(b"png"))
+
+        lobby, chat, skin, uploaded = asyncio.run(run())
+        self.assertEqual(lobby, {"players": [{"name": "bob"}], "requests": [], "invites": []})
+        self.assertEqual(chat, [{"text": "hi"}])
+        self.assertEqual(skin, ("h1", b"png"))
+        self.assertTrue(uploaded)
+
+    def test_a_failed_async_request_is_handled_like_a_failed_blocking_one(self):
+        async def down(*args, **kwargs):
+            return 0, None
+
+        async def run():
+            with mock.patch.object(friends_client, "request_async", down):
+                return (await friends_client.lobby_state_async(), await friends_client.list_chat_async(),
+                        await friends_client.player_skin_async("bob"), await friends_client.upload_skin_async(b"x"))
+
+        self.assertEqual(asyncio.run(run()), (None, [], None, False))

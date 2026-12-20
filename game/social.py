@@ -11,6 +11,7 @@ The logic (``ingest``, ``advance``, ``missed``) is separate from the drawing so 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import math
 import random
 import threading
@@ -55,7 +56,10 @@ class Poller:
     async def _run_async(self):
         while not self._stop.is_set():
             try:
-                self.value = self.fn()
+                result = self.fn()
+                if inspect.isawaitable(result):  # the browser's polls are async: a blocking request freezes every frame
+                    result = await result
+                self.value = result
             except Exception:
                 pass
             await asyncio.sleep(self.interval)
@@ -100,9 +104,9 @@ class ToastView:
 class Hub:
     """Shared state behind the online-players panel, the popups and the missed-notifications list."""
 
-    def __init__(self, fetch: Optional[Callable[[], Optional[dict]]] = None, interval: float = POLL_SECONDS,
+    def __init__(self, fetch: Optional[Callable[[], Any]] = None, interval: float = POLL_SECONDS,
                  clock: Callable[[], float] = time.monotonic):
-        self._fetch = fetch or friends_client.lobby_state
+        self._fetch = fetch or (friends_client.lobby_state_async if web.IS_WEB else friends_client.lobby_state)
         self.interval = interval
         self.clock = clock
         self._poller: Optional[Poller] = None
@@ -201,7 +205,7 @@ class Hub:
         if self.own_png and me.get("skin") != friends_client.skin_hash(self.own_png) \
                 and self.clock() - self._last_upload > UPLOAD_RETRY:
             self._last_upload = self.clock()
-            web.spawn(friends_client.upload_skin, self.own_png)
+            web.spawn(friends_client.upload_skin_async if web.IS_WEB else friends_client.upload_skin, self.own_png)
         names = {p["name"] for p in self.players}
         for name in [n for n in self.skin_raw if n not in names]:
             del self.skin_raw[name]
@@ -210,7 +214,15 @@ class Hub:
             have = self.skin_raw.get(name)
             if wanted and (have is None or have[0] != wanted) and name not in self._skin_fetching:
                 self._skin_fetching.add(name)
-                web.spawn(self._fetch_skin, name)
+                web.spawn(self._fetch_skin_async if web.IS_WEB else self._fetch_skin, name)
+
+    async def _fetch_skin_async(self, name: str) -> None:
+        try:
+            got = await friends_client.player_skin_async(name)
+            if got:
+                self.skin_raw[name] = got
+        finally:
+            self._skin_fetching.discard(name)
 
     def _fetch_skin(self, name: str) -> None:
         try:
