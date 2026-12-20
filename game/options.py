@@ -7,7 +7,8 @@ import pygame
 
 from game import fonts, i18n, pygame_ui, settings, sim
 from game.i18n import t
-from shared import dependencies, web
+from shared import dependencies, updater, web
+from shared.version import __version__
 
 
 async def _upload_font():
@@ -72,12 +73,18 @@ async def start() -> None:
         return {"type": "action", "label": t(label_key), "btn_label": t("settings.browse"),
                 "action": lambda: _upload_sound(stem)}
 
+    async def check_updates_now():
+        from game import updates  # imported here: it pulls in the whole menu code
+
+        await updates.check_now()
+
     defs = [
         {"type": "section", "label": t("settings.sec_gameplay")},
         {"type": "select", "key": "difficulty", "label": t("settings.difficulty"),
          "options": list(sim.DIFFICULTIES), "labels": _labels("difficulty", sim.DIFFICULTIES)},
         {"type": "select", "key": "game_mode", "label": t("settings.game_mode"),
          "options": list(sim.GAME_MODES), "labels": _labels("mode", sim.GAME_MODES)},
+        {"type": "bool", "key": "auto_pause", "label": t("settings.auto_pause")},
         {"type": "section", "label": t("settings.sec_display")},
         number("max_fps", t("settings.max_fps"), step=10),
         {"type": "select", "key": "ui_scale", "label": t("settings.ui_scale"),
@@ -85,19 +92,20 @@ async def start() -> None:
          "labels": {str(c): (t("settings.scale_fit") if c == 0 else f"{c:g}x") for c in settings.SCALE_CHOICES}},
         {"type": "bool", "key": "fullscreen", "label": t("settings.fullscreen")},
         {"type": "bool", "key": "sharp", "label": t("settings.sharp")},
-        {"type": "bool", "key": "auto_pause", "label": t("settings.auto_pause")},
         {"type": "select", "key": "effects", "label": t("settings.effects"), "options": ["full", "low"],
          "labels": {k: t(f"settings.effects_{k}") for k in ("full", "low")}},
         {"type": "bool", "key": "show_fps", "label": t("settings.show_fps")},
-        {"type": "select", "key": "language", "label": t("settings.language"),
-         "options": list(settings.LANGUAGES), "labels": i18n.LANGUAGE_NAMES},
         {"type": "section", "label": t("settings.sec_controls")},
         {"type": "key", "key": "key_jump", "label": t("settings.key_jump")},
         {"type": "key", "key": "key_pause", "label": t("settings.key_pause")},
         {"type": "section", "label": t("settings.sec_audio")},
         {"type": "slider", "key": "volume", "label": t("settings.volume"), "min": 0.0, "max": 1.0},
         {"type": "bool", "key": "muted", "label": t("settings.muted")},
+        {"type": "section", "label": t("settings.sec_general")},
+        {"type": "select", "key": "language", "label": t("settings.language"),
+         "options": list(settings.LANGUAGES), "labels": i18n.LANGUAGE_NAMES},
         {"type": "bool", "key": "discord_rich_presence", "label": t("settings.discord")},
+        {"type": "action", "label": t("settings.reset"), "btn_label": t("settings.reset_btn"), "action": do_reset},
         {"type": "section", "label": t("settings.sec_assets")},
         {"type": "action", "label": t("settings.upload_font"), "btn_label": t("settings.browse"), "action": _upload_font},
         {"type": "action", "label": t("settings.upload_potato"), "btn_label": t("settings.browse"), "action": _upload_image},
@@ -106,9 +114,15 @@ async def start() -> None:
         sound_action("settings.upload_score", "score"),
         sound_action("settings.upload_powerup", "powerup"),
         sound_action("settings.upload_music", "music"),
-        {"type": "section", "label": t("settings.sec_danger")},
-        {"type": "action", "label": t("settings.reset"), "btn_label": t("settings.reset_btn"), "action": do_reset},
+        {"type": "section", "label": t("settings.sec_about")},
+        {"type": "info", "label": t("settings.version"), "value": f"v{__version__}"},
     ]
+    if updater.can_self_update():  # only a compiled desktop build can replace itself
+        defs += [
+            {"type": "bool", "key": "check_updates", "label": t("settings.check_updates")},
+            {"type": "action", "label": t("settings.check_now"), "btn_label": t("settings.check_btn"),
+             "action": check_updates_now},
+        ]
     if web.IS_WEB:  # the browser decides window size and frame rate
         hidden = {"max_fps", "ui_scale", "fullscreen", "discord_rich_presence"}
         defs = [d for d in defs if d.get("key") not in hidden]

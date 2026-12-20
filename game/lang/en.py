@@ -25,7 +25,7 @@ STRINGS = {
 
     # pause / lose
     "pause.title": "PAUSED", "pause.resume": "Resume",
-    "pause.update": "Update", "pause.main_menu": "Main menu",
+    "pause.main_menu": "Main menu",
     "lose.title": "YOU LOST!", "lose.score": "Final Score: {points}", "lose.restart": "Restart",
     "lose.leaderboard": "Leaderboard", "lose.save_replay": "Save Replay", "lose.saved": "Replay saved!",
     "lose.ready": "Ready Up", "lose.stop_server": "Stop Server",
@@ -65,8 +65,8 @@ STRINGS = {
     # settings
     "settings.title": "Settings",
     "settings.sec_gameplay": "Gameplay",
-    "settings.sec_display": "Display & Performance", "settings.sec_controls": "Controls",
-    "settings.sec_audio": "Audio & Online", "settings.sec_assets": "Custom Assets", "settings.sec_danger": "Danger Zone",
+    "settings.sec_display": "Display", "settings.sec_controls": "Controls", "settings.sec_audio": "Audio",
+    "settings.sec_general": "General", "settings.sec_assets": "Custom Assets", "settings.sec_about": "About & Updates",
     "settings.difficulty": "Difficulty", "settings.game_mode": "Game Mode",
 
     "settings.max_fps": "Max FPS", "settings.ui_scale": "Render scale", "settings.scale_fit": "Fit window", "settings.fullscreen": "Fullscreen",
@@ -227,4 +227,28 @@ STRINGS = {
     "lobby.link_copied": "Invite link copied!",
     "lobby.code_copied": "Lobby code copied!",
     "lobby.copy_failed": "Could not copy to the clipboard.",
+
+    # updates
+    "settings.version": "Version",
+    "settings.check_updates": "Check for updates at launch",
+    "settings.check_now": "Check for updates now", "settings.check_btn": "Check",
+    "update.title": "Update available",
+    "update.available": "Version {new} is out (you have {current}).",
+    "update.admin_note": "Installing will ask for your password.",
+    "update.install": "Update now", "update.later": "Later", "update.skip": "Skip this version",
+    "update.checking": "Checking for updates…",
+    "update.downloading": "Downloading update… {percent}%",
+    "update.installing": "Installing…",
+    "update.up_to_date": "You have the latest version ({version}).",
+    "update.failed_title": "Update failed",
+    "update.manual": "You can also download it by hand:",
+    "update.err_check": "Could not check for updates. Try again later.",
+    "update.err_unsupported": "This copy of the game cannot update itself.",
+    "update.err_no_asset": "The new release has no download for this system.",
+    "update.err_download": "The download failed. Check your connection.",
+    "update.err_size": "The download was incomplete. Try again.",
+    "update.err_invalid": "The downloaded file is not a valid game.",
+    "update.err_not_writable": "The game's folder is read-only, so it cannot be replaced.",
+    "update.err_denied": "The update was not installed (no permission).",
+    "update.err_replace": "The old version could not be replaced.",
 }

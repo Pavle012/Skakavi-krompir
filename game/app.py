@@ -7,7 +7,6 @@ import atexit
 import json
 import math
 import os
-import sys
 import time
 from dataclasses import dataclass
 from typing import Optional
@@ -39,6 +38,7 @@ from game import (
     settings,
     sim,
     social,
+    updates,
 )
 from game.i18n import set_language, t
 from shared import dependencies, friends_client, multiplayer, web
@@ -127,6 +127,7 @@ class App:
         self.discord.start()
         atexit.register(self.discord.stop)
         web.spawn(self._check_server_version)
+        updates.start_background_check()  # desktop builds: the answer shows up as a prompt on the main menu
 
     def load_profile(self) -> None:
         """Apply the player's settings, custom assets and achievements (again after signing in)."""
@@ -357,7 +358,9 @@ class App:
 
         def poll_discord():
             join = self.discord.take_join_request()
-            return ("discord_join", join) if join else None
+            if join:
+                return ("discord_join", join)
+            return "update" if updates.pending() else None  # the launch check found a newer release
 
         async def settings_action():
             await options.start()
@@ -402,6 +405,11 @@ class App:
             footer_left=lambda: menus.main_menu_footer(self)[0], footer_right=right,
             footer_center=lambda: self.server_warning, scene=self.menu_scene, hud=hub, panel=False,
         )
+        if res == "update":
+            release = updates.take_offer()
+            if release:
+                await updates.prompt(release)
+            return "reload"
         if res == "sign_in":
             await menus.ensure_signed_in(self)
             return "reload"
@@ -492,18 +500,11 @@ class App:
             await options.start()
             self.apply_settings()
 
-        def on_update():
-            from shared import updater
-            updater.start_update(sys.argv[0])
-            return "exit"
-
         buttons = [menus.button(t("pause.resume"), pygame_ui.BTN_GREEN, lambda: "resume")]
         buttons += [
             menus.button(t("menu.scores"), pygame_ui.BTN_BLUE, on_scores),
             menus.button(t("menu.settings"), pygame_ui.BTN_PURPLE, on_settings),
         ]
-        if dependencies.is_compiled():
-            buttons.append(menus.button(t("pause.update"), pygame_ui.BTN_ORANGE, on_update))
         buttons += [
             menus.button(t("pause.main_menu"), pygame_ui.BTN_BLUE, lambda: "menu"),
         ]

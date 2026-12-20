@@ -60,11 +60,14 @@ def draw(backdrop: Optional[pygame.Surface], message: str, elapsed: float) -> No
     pygame_ui.blit_center(screen, label, (box.centerx, box.bottom - 42))
 
 
-async def run(func: Callable[..., T], *args: Any, message: Optional[str] = None) -> T:
-    """Call ``func(*args)`` and return its result (or raise what it raised), showing a loading screen if slow."""
+async def run(func: Callable[..., T], *args: Any, message: "str | Callable[[], str] | None" = None) -> T:
+    """Call ``func(*args)`` and return its result (or raise what it raised), showing a loading screen if slow.
+
+    ``message`` may be a function, re-evaluated every frame, for text that changes (a download percentage).
+    """
     text = message or t("loading.connecting")
     if web.IS_WEB:
-        draw(None, text, 0.0)
+        draw(None, text() if callable(text) else text, 0.0)
         display.present()
         await asyncio.sleep(0)  # let the browser paint before the call blocks it
         return func(*args)
@@ -91,7 +94,7 @@ async def run(func: Callable[..., T], *args: Any, message: Optional[str] = None)
         if elapsed >= SHOW_AFTER:
             if backdrop is None:
                 backdrop = display.canvas().copy()  # the screen as it was, before our first frame
-            draw(backdrop, text, elapsed)
+            draw(backdrop, text() if callable(text) else text, elapsed)
             display.present()
         clock.tick(display.FPS or 60)
         await asyncio.sleep(0)

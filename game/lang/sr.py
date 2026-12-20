@@ -20,7 +20,7 @@ STRINGS = {
     "ghost.label": "DUH",
 
     "pause.title": "PAUZA", "pause.resume": "Nastavi",
-    "pause.update": "Ažuriraj", "pause.main_menu": "Glavni meni",
+    "pause.main_menu": "Glavni meni",
     "lose.title": "IZGUBIO SI!", "lose.score": "Konačan rezultat: {points}", "lose.restart": "Ponovo",
     "lose.leaderboard": "Rang lista", "lose.save_replay": "Sačuvaj snimak", "lose.saved": "Snimak sačuvan!",
     "lose.ready": "Spreman", "lose.stop_server": "Zaustavi server",
@@ -56,8 +56,8 @@ STRINGS = {
 
     "settings.title": "Podešavanja",
     "settings.sec_gameplay": "Igra",
-    "settings.sec_display": "Prikaz i performanse", "settings.sec_controls": "Komande",
-    "settings.sec_audio": "Zvuk i online", "settings.sec_assets": "Prilagođeni fajlovi", "settings.sec_danger": "Opasna zona",
+    "settings.sec_display": "Prikaz", "settings.sec_controls": "Komande", "settings.sec_audio": "Zvuk",
+    "settings.sec_general": "Opšte", "settings.sec_assets": "Prilagođeni fajlovi", "settings.sec_about": "O igri i ažuriranja",
     "settings.difficulty": "Težina", "settings.game_mode": "Mod igre",
 
     "settings.max_fps": "Maks. FPS", "settings.ui_scale": "Veličina prikaza", "settings.scale_fit": "Prilagodi prozoru", "settings.fullscreen": "Pun ekran",
@@ -215,4 +215,28 @@ STRINGS = {
     "lobby.link_copied": "Link za poziv je kopiran!",
     "lobby.code_copied": "Kod lobija je kopiran!",
     "lobby.copy_failed": "Kopiranje nije uspelo.",
+
+    # updates
+    "settings.version": "Verzija",
+    "settings.check_updates": "Proveri ažuriranja pri pokretanju",
+    "settings.check_now": "Proveri ažuriranja sada", "settings.check_btn": "Proveri",
+    "update.title": "Dostupno ažuriranje",
+    "update.available": "Izašla je verzija {new} (imaš {current}).",
+    "update.admin_note": "Instalacija će tražiti tvoju lozinku.",
+    "update.install": "Ažuriraj sada", "update.later": "Kasnije", "update.skip": "Preskoči ovu verziju",
+    "update.checking": "Proveravam ažuriranja…",
+    "update.downloading": "Preuzimam ažuriranje… {percent}%",
+    "update.installing": "Instaliram…",
+    "update.up_to_date": "Imaš najnoviju verziju ({version}).",
+    "update.failed_title": "Ažuriranje nije uspelo",
+    "update.manual": "Možeš je preuzeti i ručno:",
+    "update.err_check": "Provera ažuriranja nije uspela. Pokušaj kasnije.",
+    "update.err_unsupported": "Ova kopija igre ne može sama da se ažurira.",
+    "update.err_no_asset": "Nova verzija nema preuzimanje za ovaj sistem.",
+    "update.err_download": "Preuzimanje nije uspelo. Proveri vezu.",
+    "update.err_size": "Preuzimanje nije završeno. Pokušaj ponovo.",
+    "update.err_invalid": "Preuzeti fajl nije ispravna igra.",
+    "update.err_not_writable": "Folder igre je samo za čitanje, pa se ne može zameniti.",
+    "update.err_denied": "Ažuriranje nije instalirano (nema dozvole).",
+    "update.err_replace": "Stara verzija nije mogla da se zameni.",
 }

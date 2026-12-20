@@ -35,6 +35,8 @@ SCHEMA: dict[str, tuple] = {
     "volume": (float, 0.5, 0.0, 1.0, None),
     "muted": (bool, False, None, None, None),
     "discord_rich_presence": (bool, True, None, None, None),
+    "check_updates": (bool, True, None, None, None),  # look for a newer release at launch (compiled desktop builds)
+    "skipped_update": (str, "", None, None, None),  # release tag the player chose "Skip this version" for
     "key_jump": (str, "space", None, None, None),
     "key_pause": (str, "escape", None, None, None),
 }

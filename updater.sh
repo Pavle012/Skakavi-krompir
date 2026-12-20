@@ -2,6 +2,9 @@
 # An updater script for Linux systems
 # works by downloading the latest version from github and replacing the current one
 # should only work for compiled version of the game
+#
+# DEPRECATED: the game now updates itself (shared/updater.py, prompts in game/updates.py). This script must
+# stay in the repository anyway: releases from before the in-game updater download it from the main branch.
 
 # This script takes one argument: the path to the game executable to update.
 

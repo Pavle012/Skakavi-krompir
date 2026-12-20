@@ -171,6 +171,101 @@ class SettingsKeyboardTests(UiTestCase):
         self.assertEqual(self.values["jump"], "space")
 
 
+class SettingsCategoryTests(UiTestCase):
+    """Every ``section`` row is a category: a sidebar on the left, the rows of the selected one on the right."""
+
+    def setUp(self):
+        super().setUp()
+        self.defs = [
+            {"type": "section", "label": "S1"},
+            {"type": "bool", "key": "flag", "label": "Flag"},
+            {"type": "info", "label": "Version", "value": "v1"},
+            {"type": "section", "label": "S2"},
+            {"type": "int", "key": "num", "label": "Num", "min": 0, "max": 5, "step": 1, "default": 2},
+            {"type": "bool", "key": "other", "label": "Other"},
+        ]
+        self.values = {"flag": "False", "num": "2", "other": "False"}
+
+    def run_screen(self, defs=None):
+        return asyncio.run(pygame_ui.draw_settings_screen(defs or self.defs, self.values))
+
+    def test_page_down_and_page_up_switch_category(self):
+        press(pygame.K_PAGEDOWN, pygame.K_RIGHT)          # S2: focus lands on its first row
+        press(pygame.K_PAGEUP, pygame.K_RIGHT)            # back to S1
+        press(pygame.K_PAGEUP, pygame.K_DOWN, pygame.K_RIGHT)  # wraps round to S2 (first row is the int, then the bool)
+        press(pygame.K_ESCAPE)
+        self.run_screen()
+        self.assertEqual(self.values["num"], "3")
+        self.assertEqual(self.values["flag"], "True")
+        self.assertEqual(self.values["other"], "True")
+
+    def test_down_carries_on_into_the_next_category_and_skips_read_only_rows(self):
+        press(pygame.K_DOWN, pygame.K_RIGHT)              # the info row is skipped: Flag -> Num
+        press(pygame.K_ESCAPE)
+        self.run_screen()
+        self.assertEqual(self.values["num"], "3")
+        self.assertEqual(self.values["flag"], "False")
+
+    def test_up_from_the_first_row_of_a_category_goes_back_to_the_previous_one(self):
+        press(pygame.K_PAGEDOWN, pygame.K_UP, pygame.K_RIGHT)
+        press(pygame.K_ESCAPE)
+        self.run_screen()
+        self.assertEqual(self.values["flag"], "True")
+
+    def test_clicking_a_category_shows_its_rows(self):
+        # 800x600 canvas: the dialog is 760x560 at (20, 20); the second category button is at x 36.., y 134..178
+        pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=(100, 156), button=1))
+        press(pygame.K_RIGHT, pygame.K_ESCAPE)
+        self.run_screen()
+        self.assertEqual(self.values["num"], "3")
+
+    def test_clicking_a_switch_in_the_selected_category(self):
+        pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=(100, 156), button=1))
+        pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=(100, 156), button=1))  # same category again
+        press(pygame.K_DOWN, pygame.K_RETURN, pygame.K_ESCAPE)
+        self.run_screen()
+        self.assertEqual(self.values["other"], "True")
+
+    def test_rows_before_any_section_still_work(self):
+        press(pygame.K_RETURN, pygame.K_ESCAPE)
+        self.run_screen([{"type": "bool", "key": "flag", "label": "Flag"}])
+        self.assertEqual(self.values["flag"], "True")
+
+    def test_a_category_without_focusable_rows_does_not_crash(self):
+        defs = [{"type": "section", "label": "About"}, {"type": "info", "label": "Version", "value": "v1"}]
+        press(pygame.K_RETURN)  # nothing to focus: Enter must not crash
+        press(pygame.K_END, pygame.K_RETURN)
+        self.run_screen(defs)
+
+    def test_a_tall_category_scrolls_to_keep_the_focused_row_visible(self):
+        defs = [{"type": "section", "label": "Big"}] + [
+            {"type": "bool", "key": f"k{i}", "label": f"Row {i}"} for i in range(30)]
+        values = {f"k{i}": "False" for i in range(30)}
+        press(*([pygame.K_DOWN] * 29), pygame.K_RETURN, pygame.K_ESCAPE)
+        asyncio.run(pygame_ui.draw_settings_screen(defs, values))
+        self.assertEqual(values["k29"], "True")
+        self.assertEqual(sum(v == "True" for v in values.values()), 1)
+
+
+class RealSettingsScreenTests(UiTestCase):
+    """The actual settings dialog (every category, both languages) draws and closes without errors."""
+
+    def test_every_category_can_be_shown_in_both_languages(self):
+        from unittest import mock
+
+        from game import i18n, options
+        from shared import updater
+
+        for language in ("en", "sr"):
+            settings.set_value("language", language)
+            i18n.set_language(language)
+            with mock.patch.object(updater, "can_self_update", return_value=True):
+                press(*([pygame.K_PAGEDOWN] * 8), pygame.K_ESCAPE)
+                asyncio.run(options.start())
+        self.assertEqual(settings.get("language"), "sr")
+        i18n.set_language("en")
+
+
 class NameScreenKeyboardTests(UiTestCase):
     def test_type_a_name_and_press_enter(self):
         press("B", "o", "b", pygame.K_RETURN)

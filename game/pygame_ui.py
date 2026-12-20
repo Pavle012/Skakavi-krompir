@@ -428,7 +428,7 @@ async def _scrollable_list(title, rows, columns, action_buttons_per_row, close_l
 # Settings screen
 # ---------------------------------------------------------------------------
 _ITEM_H = 50
-_SECTION_H = 32
+_CAT_H = 44  # one category button in the settings sidebar
 _SLIDER_W = 160
 
 
@@ -453,7 +453,11 @@ def _control_rects(d, item_rect):
         return {"action": pygame.Rect(right - 130, iy + (_ITEM_H - 30) // 2, 130, 30)}
     if kind == "key":
         return {"key": pygame.Rect(right - 140, iy + (_ITEM_H - 30) // 2, 140, 30)}
-    return {}
+    return {}  # section / info rows have no control
+
+
+# width a row's control takes up on the right, so its label can be fitted into what is left
+_CONTROL_ROOM = {"bool": 70, "select": 200, "int": 140, "float": 140, "slider": _SLIDER_W + 70, "action": 130, "key": 140}
 
 
 def _arrow(screen, rect, glyph, mouse, val_font):
@@ -493,11 +497,14 @@ def _adjust(d, values, direction):
 async def draw_settings_screen(settings_defs, current_values):
     """Settings dialog. ``current_values`` (str -> str) is modified in place and returned.
 
-    Row types: section, int, float, select (with optional ``labels`` mapping), bool, slider, action,
-    key (click/Enter, then press the new key).
+    Every ``section`` row starts a category: the categories are listed down the left and the rows of the
+    selected one are shown on the right. Row types: section, int, float, select (with optional ``labels``
+    mapping), bool, slider, action, key (click/Enter, then press the new key) and info (a read-only
+    ``label`` and ``value``).
 
-    Keyboard: Up/Down (PageUp/PageDown/Home/End) pick a row, Left/Right change its value, Enter toggles a
-    switch, runs an action or starts key capture, Escape closes.
+    Keyboard: Up/Down pick a row (and carry on into the next category), PageUp/PageDown change the category,
+    Home/End jump to the first row / the Close button, Left/Right change a value, Enter toggles a switch, runs
+    an action or starts key capture, Escape closes. The mouse works on everything too.
     """
     with key_repeat():
         return await _settings_screen(settings_defs, current_values)
@@ -508,64 +515,87 @@ async def _settings_screen(settings_defs, current_values):
     sw, sh = screen.get_size()
     background = screen.copy()
 
-    PADDING = 30
-    box_w, box_h = min(560, sw - 40), min(sh - 40, 620)
+    box_w, box_h = min(880, sw - 40), min(sh - 40, 640)
     box_rect = center_box(screen, box_w, box_h)
-    TITLE_H, CLOSE_H = 60, 52
+    TITLE_H, CLOSE_H = 64, 56
     top = box_rect.y + TITLE_H
     bottom = box_rect.bottom - CLOSE_H
     area_h = bottom - top
-    list_rect = pygame.Rect(box_rect.x, top, box_w, area_h)
+    side_w = 190 if box_w >= 700 else 140
+    side_rect = pygame.Rect(box_rect.x + 16, top, side_w, area_h)
+    list_rect = pygame.Rect(side_rect.right + 16, top, box_rect.right - 18 - side_rect.right - 16, area_h)
+    close_rect = pygame.Rect(box_rect.centerx - 80, bottom + 10, 160, 34)
 
-    heights = [_SECTION_H if d["type"] == "section" else _ITEM_H for d in settings_defs]
-    total_h = sum(heights)
-    max_scroll = max(0, total_h - area_h)
+    # categories: each ``section`` row starts one; rows before the first section get a nameless one
+    categories: list[tuple[str, list[int]]] = []
+    for index, d in enumerate(settings_defs):
+        if d["type"] == "section":
+            categories.append((d.get("label", ""), []))
+        else:
+            if not categories:
+                categories.append(("", []))
+            categories[-1][1].append(index)
+    categories = [c for c in categories if c[1]] or [("", [])]
+    cat_of = {index: ci for ci, (_label, rows) in enumerate(categories) for index in rows}
+
+    focusable = [i for i, d in enumerate(settings_defs) if d["type"] not in ("section", "info")]
+    focus = focusable[0] if focusable else -1   # index into settings_defs, or -2 for the Close button
+    active = cat_of.get(focus, 0)               # the category shown on the right
     scroll_offset = 0
     dragging = None
     capturing = None
     clock = pygame.time.Clock()
     popin = fx.PopIn()
-    close_rect = pygame.Rect(box_rect.centerx - 80, bottom + 10, 160, 34)
-
-    focusable = [i for i, d in enumerate(settings_defs) if d["type"] != "section"]
-    focus = focusable[0] if focusable else -1   # index into settings_defs, or -2 for the Close button
     last_mouse = display.mouse_pos()
 
-    def row_top(index):
-        return sum(heights[:index])
+    def cat_rect(ci):
+        return pygame.Rect(side_rect.x, side_rect.y + ci * (_CAT_H + 6), side_rect.w, _CAT_H)
+
+    def total_h():
+        return len(categories[active][1]) * _ITEM_H
+
+    def max_scroll():
+        return max(0, total_h() - area_h)
 
     def reveal(index):
         nonlocal scroll_offset
-        if index < 0:
-            return
-        y0 = row_top(index)
-        if index == focusable[0] and y0 > 0:  # the first row: show its section heading too
-            y0 = 0
+        y0 = categories[active][1].index(index) * _ITEM_H
         if y0 < scroll_offset:
             scroll_offset = y0
-        elif y0 + heights[index] > scroll_offset + area_h:
-            scroll_offset = y0 + heights[index] - area_h
-        scroll_offset = max(0, min(max_scroll, scroll_offset))
+        elif y0 + _ITEM_H > scroll_offset + area_h:
+            scroll_offset = y0 + _ITEM_H - area_h
+        scroll_offset = max(0, min(max_scroll(), scroll_offset))
+
+    def set_focus(index):
+        nonlocal focus, active, scroll_offset
+        focus = index
+        if index >= 0:
+            if cat_of[index] != active:
+                active, scroll_offset = cat_of[index], 0
+            reveal(index)
+
+    def select_category(ci):
+        nonlocal focus, active, scroll_offset, capturing
+        active, scroll_offset, capturing = ci, 0, None
+        first = next((i for i in categories[ci][1] if i in focusable), None)
+        focus = first if first is not None else -2
 
     def move(delta):
-        nonlocal focus
         if focus == -2:
             if delta < 0 and focusable:
-                focus = focusable[-1]
+                set_focus(focusable[-1])
             return
-        pos = focusable.index(focus)
-        new = pos + delta
+        new = focusable.index(focus) + delta
         if new >= len(focusable):
-            focus = -2
+            set_focus(-2)
         else:
-            focus = focusable[max(0, new)]
-        reveal(focus)
+            set_focus(focusable[max(0, new)])
 
     def layout():
         y = top - scroll_offset
-        for index, (d, h) in enumerate(zip(settings_defs, heights)):
-            yield index, d, y, h, pygame.Rect(box_rect.x + PADDING, y, box_w - PADDING * 2, h)
-            y += h
+        for index in categories[active][1]:
+            yield index, settings_defs[index], y, _ITEM_H, pygame.Rect(list_rect.x + 14, y, list_rect.w - 34, _ITEM_H)
+            y += _ITEM_H
 
     def display_value(d, val):
         if d["type"] == "select":
@@ -579,7 +609,7 @@ async def _settings_screen(settings_defs, current_values):
             last_mouse = mouse
             if list_rect.collidepoint(mouse):
                 for index, d, iy, h, _ in layout():
-                    if d["type"] != "section" and iy <= mouse[1] < iy + h:
+                    if d["type"] not in ("section", "info") and iy <= mouse[1] < iy + h:
                         focus = index
             elif close_rect.collidepoint(mouse):
                 focus = -2
@@ -589,24 +619,29 @@ async def _settings_screen(settings_defs, current_values):
         blit_center(screen, font(38).render(t("settings.title"), True, (255, 255, 255)),
                     (box_rect.centerx, box_rect.y + 34))
 
+        for ci, (label, _rows) in enumerate(categories):  # the category list
+            r = cat_rect(ci)
+            on = ci == active
+            gfx.rect(screen, (50, 58, 105) if on else ((42, 44, 70) if r.collidepoint(mouse) else (34, 34, 52)), r,
+                     border_radius=8)
+            if on:
+                gfx.rect(screen, FOCUS_GLOW, (r.x, r.y + 8, 4, r.h - 16), border_radius=2)
+            name = fit_text(label, r.w - 28, 20, (255, 255, 255) if on else (190, 190, 210))
+            screen.blit(name, (r.x + 16, r.centery - name.get_height() // 2))
+        gfx.line(screen, (70, 70, 110), (list_rect.x - 8, top), (list_rect.x - 8, bottom), 1)
+
         screen.set_clip(list_rect.clip(screen.get_rect()))
         for index, d, iy, h, item_rect in layout():
             kind = d["type"]
             if iy + h < top or iy > bottom:
                 continue
-            if kind == "section":
-                lbl = font(16).render(d.get("label", ""), True, (150, 150, 200))
-                screen.blit(lbl, (item_rect.x, iy + (_SECTION_H - lbl.get_height()) // 2))
-                gfx.line(screen, (70, 70, 110), (item_rect.x, iy + _SECTION_H - 4),
-                                 (item_rect.right, iy + _SECTION_H - 4), 1)
-                continue
-
             focused = index == focus
-            row_rect = pygame.Rect(box_rect.x + 8, iy + 3, box_w - 16, h - 6)
+            row_rect = pygame.Rect(list_rect.x, iy + 3, list_rect.w - 8, h - 6)
             if focused:
                 gfx.rect(screen, (50, 58, 105), row_rect, border_radius=6)
                 gfx.rect(screen, FOCUS_GLOW, (row_rect.x, row_rect.y + 5, 4, row_rect.h - 10), border_radius=2)
-            lbl = font(20).render(d["label"], True, (255, 255, 255) if focused else (210, 210, 210))
+            room = item_rect.w - _CONTROL_ROOM.get(kind, 0) - 12
+            lbl = fit_text(d["label"], room, 20, (255, 255, 255) if focused else (210, 210, 210))
             screen.blit(lbl, (item_rect.x + (4 if focused else 0), iy + (_ITEM_H - lbl.get_height()) // 2))
 
             key = d.get("key")
@@ -614,7 +649,10 @@ async def _settings_screen(settings_defs, current_values):
             rects = _control_rects(d, item_rect)
             val_font = font(20)
 
-            if kind == "bool":
+            if kind == "info":
+                text = fit_text(str(d.get("value", "")), item_rect.w - lbl.get_width() - 24, 20, (220, 220, 100))
+                screen.blit(text, (item_rect.right - text.get_width(), iy + (_ITEM_H - text.get_height()) // 2))
+            elif kind == "bool":
                 on = _is_true(val)
                 gfx.rect(screen, (46, 160, 90) if on else (80, 30, 30), rects["toggle"], border_radius=14)
                 blit_center(screen, val_font.render(t("common.on") if on else t("common.off"), True, (255, 255, 255)),
@@ -660,10 +698,10 @@ async def _settings_screen(settings_defs, current_values):
                 draw_focus(screen, union_rect(rects.values()).inflate(6, 4), radius=10)
         screen.set_clip(None)
 
-        if total_h > area_h:
-            sb_h = max(30, int(area_h * area_h / total_h))
-            sb_y = top + int(scroll_offset / total_h * area_h)
-            gfx.rect(screen, (100, 100, 140), (box_rect.right - 10, sb_y, 6, sb_h), border_radius=3)
+        if total_h() > area_h:
+            sb_h = max(30, int(area_h * area_h / total_h()))
+            sb_y = top + int(scroll_offset / total_h() * area_h)
+            gfx.rect(screen, (100, 100, 140), (list_rect.right - 8, sb_y, 6, sb_h), border_radius=3)
 
         draw_button(screen, close_rect, t("common.close"), (110, 40, 40), (150, 60, 50),
                     1.0 if focus == -2 else 0.0, 16)
@@ -691,15 +729,12 @@ async def _settings_screen(settings_defs, current_values):
                     move(-1)
                 elif key in (pygame.K_DOWN, pygame.K_TAB):
                     move(-1 if event.mod & pygame.KMOD_SHIFT and key == pygame.K_TAB else 1)
-                elif key == pygame.K_PAGEUP:
-                    move(-6)
-                elif key == pygame.K_PAGEDOWN:
-                    move(6)
-                elif key == pygame.K_HOME:
-                    focus = focusable[0]
-                    reveal(focus)
+                elif key in (pygame.K_PAGEUP, pygame.K_PAGEDOWN):
+                    select_category((active + (-1 if key == pygame.K_PAGEUP else 1)) % len(categories))
+                elif key == pygame.K_HOME and focusable:
+                    set_focus(focusable[0])
                 elif key == pygame.K_END:
-                    focus = -2
+                    set_focus(-2)
                 elif focus == -2:
                     if key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
                         return current_values
@@ -715,8 +750,8 @@ async def _settings_screen(settings_defs, current_values):
                         await web.call(d["action"]())
                     elif d["type"] == "key":
                         capturing = d.get("key")
-            if event.type == pygame.MOUSEWHEEL:
-                scroll_offset = max(0, min(max_scroll, scroll_offset - event.y * _ITEM_H * 2))
+            if event.type == pygame.MOUSEWHEEL and list_rect.collidepoint(display.mouse_pos()):
+                scroll_offset = max(0, min(max_scroll(), scroll_offset - event.y * _ITEM_H * 2))
             if event.type == pygame.MOUSEBUTTONUP and event.button == 1:
                 dragging = None
             if event.type == pygame.MOUSEMOTION and dragging:
@@ -729,11 +764,15 @@ async def _settings_screen(settings_defs, current_values):
             if close_rect.collidepoint(event.pos):
                 return current_values
             capturing = None
+            for ci in range(len(categories)):
+                if cat_rect(ci).collidepoint(event.pos):
+                    select_category(ci)
+                    break
             if not list_rect.collidepoint(event.pos):
                 continue
             for index, d, iy, h, item_rect in layout():
                 kind = d["type"]
-                if kind == "section" or iy + h < top or iy > bottom:
+                if kind in ("section", "info") or iy + h < top or iy > bottom:
                     continue
                 focus = index if iy <= event.pos[1] < iy + h else focus
                 key = d.get("key")

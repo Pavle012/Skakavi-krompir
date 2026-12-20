@@ -17,6 +17,17 @@ A Flappy Bird-like game about a jumping potato.
 The latest stable version is on the [Releases](https://github.com/Pavle012/Skakavi-krompir/releases) page.
 Nightly (alpha) binaries: [Nightly.link](https://nightly.link/Pavle012/Skakavi-krompir/workflows/buildalpha/main?preview).
 
+## Updating
+
+The compiled game (Windows and Linux) checks for a newer stable release in the background when it starts. If
+there is one, the main menu asks whether to **Update now**, **Later**, or **Skip this version**; updating
+downloads the build for your system, replaces the game and restarts it. On Linux a copy installed from the
+`.deb` (in `/usr/local/bin`) asks for your password, because that folder is not yours to write to. Nightly
+(alpha) builds are never offered.
+
+*Settings > About & Updates* shows the version, has a **Check for updates now** button and a switch to turn the
+check at launch off. When running from source, updates are done with `git pull`.
+
 ## Running from source
 
 ```bash
@@ -56,6 +67,10 @@ Options: `--data-dir PATH` keeps settings, scores and replays in a custom folder
   a slow-motion clock ring, and an effect HUD with draining timers.
 - **Controls**: rebindable keys, gamepad (any button jumps) and touch (taps act as clicks).
 - **Languages**: English and Serbian (Latin).
+- **Updates on launch**: the game offers new releases itself (see [Updating](#updating)); the *Update* button in the
+  pause menu is gone.
+- **Settings in categories**: a bigger Settings window with a category list (Gameplay, Display, Controls, Audio,
+  General, Custom Assets, About & Updates).
 - **Difficulty presets** now change the real gap size, spacing, gravity and speed ramp; pipe gaps vary more,
   with occasional big swings.
 - **Redesigned main menu**: a single *Play* button opens Classic / Daily Challenge / Rising Oil. Everyone who is online floats around the sky as their own potato (their custom skin, and yours too); click one for a card with *Add friend*, *Accept* or *Invite* (inviting a friend opens a lobby right away and sends the invite). A corner bell shows missed friend requests and game invites with accept/deny buttons, and popups announce invites, friend requests and friends coming online. Keyboard: `O` online players, `N` notifications.

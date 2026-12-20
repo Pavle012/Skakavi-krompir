@@ -1,7 +1,7 @@
 [tool.ruff]
 line-length = 120
 target-version = "py311"
-extend-exclude = ["tools", "shared/updater.py"]
+extend-exclude = ["tools"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
@@ -16,4 +16,4 @@ ignore = ["E501", "B008", "B905", "UP007", "UP045", "UP037"]
 python_version = "3.11"
 ignore_missing_imports = true
 follow_imports = "silent"
-files = ["game/sim.py", "game/oil.py", "game/settings.py", "game/records.py", "game/replays.py", "game/i18n.py", "server.py"]
+files = ["game/sim.py", "game/oil.py", "game/settings.py", "game/records.py", "game/replays.py", "game/i18n.py", "shared/updater.py", "server.py"]

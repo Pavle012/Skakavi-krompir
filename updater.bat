@@ -4,6 +4,9 @@ setlocal
 rem An updater script for Windows systems
 rem works by downloading the latest version from github and replacing the current one
 rem should only work for the compiled version of the game
+rem
+rem DEPRECATED: the game now updates itself (shared/updater.py, prompts in game/updates.py). This script must
+rem stay in the repository anyway: releases from before the in-game updater download it from the main branch.
 
 rem This script takes one argument: the path to the game executable to update.
 

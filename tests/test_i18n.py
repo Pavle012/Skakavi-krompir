@@ -4,6 +4,7 @@ import unittest
 
 from game import i18n, sim
 from game.lang import en, sr
+from shared import updater
 from tests.helpers import ROOT
 
 # Keys built at runtime (f-strings / lookup tables), listed so the check below covers them too.
@@ -14,6 +15,7 @@ DYNAMIC_KEYS = (
     + [f"name.err_{n}" for n in ("password", "rate", "exists", "invalid", "server")]
     + ["friends.accepted", "friends.rejected", "friends.action_failed"]
     + [f"settings.upload_{n}" for n in ("jump", "death", "score", "powerup", "music")]
+    + [f"update.err_{code}" for code in updater.ERROR_CODES]
     + [f"mp.state_{n}" for n in ("lobby", "alive", "dead", "ready")]
     + ["lobby.private", "lobby.code_copied", "mp.status_waiting"]
 )

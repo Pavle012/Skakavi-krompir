@@ -46,6 +46,20 @@ class LoadingTests(unittest.TestCase):
         asyncio.run(loading.run(lambda: None))
         self.assertEqual(frames, [])
 
+    def test_message_can_be_a_function_that_changes_while_waiting(self):
+        shown = []
+        original = loading.draw
+        loading.draw = lambda backdrop, text, elapsed: shown.append(text)
+        self.addCleanup(setattr, loading, "draw", original)
+        counter = iter(range(1000))
+
+        def slow():
+            time.sleep(0.6)
+
+        asyncio.run(loading.run(slow, message=lambda: f"step {next(counter)}"))
+        self.assertGreater(len(set(shown)), 1, "the text is re-read every frame")
+        self.assertTrue(all(text.startswith("step ") for text in shown))
+
     def test_errors_are_raised_in_the_caller(self):
         def boom():
             raise ValueError("nope")

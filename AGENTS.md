@@ -30,8 +30,13 @@
   `game/lang/en.py` and `game/lang/sr.py` (`tests/test_i18n.py` enforces this).
 - Settings are typed and validated in [game/settings.py](game/settings.py); add new ones to `SCHEMA`.
 - Preserve exact matching semantics for release assets and updater behavior; see
-  [shared/updater.py](shared/updater.py) and [tests/test_updater_asset_filter.py](tests/test_updater_asset_filter.py).
-  Release asset names are part of the updater contract.
+  [shared/updater.py](shared/updater.py), [tests/test_updater.py](tests/test_updater.py) and
+  [tests/test_updater_asset_filter.py](tests/test_updater_asset_filter.py). Release asset names
+  (`Skakavi-Krompir-Windows.exe`, `Skakavi-Krompir-Linux-amd64`/`-arm64`) are part of the updater contract.
+- The game updates itself: [shared/updater.py](shared/updater.py) is the pure logic (no pygame), the prompts are in
+  [game/updates.py](game/updates.py). `updater.sh` / `updater.bat` are deprecated but must stay: releases from before
+  the in-game updater download them from `main`.
+- The settings screen shows each `section` row of its definition list as a category (see `draw_settings_screen`).
 - Do not modify generated build output or release artifacts unless the task requires it.
 
 ## Commands
