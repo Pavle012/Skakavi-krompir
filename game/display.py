@@ -237,7 +237,11 @@ def toggle_fullscreen() -> bool:
 # ---------------------------------------------------------------------------
 def present() -> None:
     """Show the canvas in the window (magnified by the render scale, centred, with bars)."""
-    global _scaled
+    global _scaled, _mark_events, _mark_present_end
+    start = time.perf_counter() if show_fps else 0.0
+    if show_fps and _mark_events:
+        _work.append(start - _mark_events)
+    _mark_events = 0.0
     _sync()
     window = pygame.display.get_surface()
     plan = _plan
@@ -254,12 +258,16 @@ def present() -> None:
     if show_fps:
         _draw_fps(window)  # on the window itself: the canvas was already copied out, and most screens redraw it
     pygame.display.flip()
+    if show_fps:
+        _flip.append(time.perf_counter() - start)
     if web.IS_WEB:
         web.end_frame()
     if web.IS_WEB:
         _web_frame()
     if on_frame:
         on_frame()
+    if show_fps:
+        _mark_present_end = time.perf_counter()
 
 
 FPS = 0 if web.IS_WEB else 60  # 0 = no limit: the browser paces frames itself
@@ -282,6 +290,22 @@ def _web_frame() -> None:
 show_fps = False  # set from the settings
 _times: deque[float] = deque(maxlen=40)
 _fps_label: Optional[pygame.Surface] = None
+# Where a frame's time goes, shown next to the FPS in the browser (to find out why a machine is slow):
+#   wait  = end of the last present() -> the next events() call (the browser drawing and delivering input)
+#   work  = events() -> present() (the game's own update and drawing)
+#   flip  = present() itself (copying the canvas to the window)
+_wait: deque[float] = deque(maxlen=40)
+_work: deque[float] = deque(maxlen=40)
+_flip: deque[float] = deque(maxlen=40)
+_mark_present_end = 0.0
+_mark_events = 0.0
+
+
+def _phase_text() -> str:
+    if not (_wait and _work and _flip):
+        return ""
+    avg = lambda d: sum(d) / len(d) * 1000  # noqa: E731
+    return f"  wait {avg(_wait):.0f}  work {avg(_work):.0f} (max {max(_work) * 1000:.0f})  flip {avg(_flip):.0f} ms"
 
 
 def _draw_fps(target: pygame.Surface) -> None:
@@ -295,7 +319,8 @@ def _draw_fps(target: pygame.Surface) -> None:
         return
     if _fps_label is None or len(_times) % 10 == 0 or int(now * 4) != int(_times[-2] * 4):
         rate = (len(_times) - 1) / (now - _times[0])
-        _fps_label = fonts.font(16).render(f"{rate:.0f} FPS", True, (255, 255, 255), (20, 20, 35))
+        extra = _phase_text() if web.IS_WEB else ""
+        _fps_label = fonts.font(16).render(f"{rate:.0f} FPS{extra}", True, (255, 255, 255), (20, 20, 35))
     target.blit(_fps_label, (6, target.get_height() - _fps_label.get_height() - 6))
 
 
@@ -349,7 +374,12 @@ def events(scroll: bool = False) -> list[pygame.event.Event]:
 
     ``scroll=True`` (scrollable screens) lets a finger drag scroll in the browser.
     """
+    global _mark_events
     out = pygame.event.get()
+    if show_fps and not _mark_events:
+        _mark_events = time.perf_counter()
+        if _mark_present_end:
+            _wait.append(_mark_events - _mark_present_end)
     _sync()
     for event in out:
         if event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION):

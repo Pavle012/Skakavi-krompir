@@ -277,7 +277,7 @@ async def show_chat_screen(app) -> None:
     background = screen.copy()
     clock = pygame.time.Clock()
     popin = fx.PopIn()
-    poller = _Poller(friends_client.list_chat, 2.5)
+    poller = _Poller(friends_client.list_chat_async if web.IS_WEB else friends_client.list_chat, 2.5)
     elapsed = 0.0
     pygame.key.set_repeat(350, 55)
 

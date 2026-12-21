@@ -155,9 +155,17 @@ def _ok(method: str, path: str, payload: Optional[dict] = None) -> bool:
     return _request(method, path, payload)[0] == 200
 
 
-def _list(path: str) -> list[dict]:
-    status, data = _request("GET", path)
+def _list_result(status: int, data: Any) -> list[dict]:
     return data if status == 200 and isinstance(data, list) else []
+
+
+def _list(path: str) -> list[dict]:
+    return _list_result(*_request("GET", path))
+
+
+async def _list_async(path: str) -> list[dict]:
+    """Browser only: :func:`_list` without freezing the page."""
+    return _list_result(*await request_async("GET", path))
 
 
 # ---------------------------------------------------------------------------
@@ -190,6 +198,10 @@ def send_chat(recipient: str, message: str) -> bool:
 
 def list_chat() -> list[dict]:
     return _list("/chat")
+
+
+async def list_chat_async() -> list[dict]:
+    return await _list_async("/chat")
 
 
 def list_notifications() -> list[dict]:
@@ -236,7 +248,15 @@ def lobby_state() -> Optional[dict]:
 
     ``{"players": [...], "requests": [...], "invites": [...]}``, or ``None`` when the server can't be reached.
     """
-    status, data = _request("GET", "/lobby/state")
+    return _lobby_result(*_request("GET", "/lobby/state"))
+
+
+async def lobby_state_async() -> Optional[dict]:
+    """Browser only: :func:`lobby_state` without freezing the page (the poll runs every few seconds)."""
+    return _lobby_result(*await request_async("GET", "/lobby/state"))
+
+
+def _lobby_result(status: int, data: Any) -> Optional[dict]:
     if status == 200 and isinstance(data, dict):
         return {key: data.get(key) if isinstance(data.get(key), list) else [] for key in ("players", "requests", "invites")}
     return None
@@ -252,9 +272,23 @@ def upload_skin(png: bytes) -> bool:
     return _ok("PUT", "/me/skin", {"data": base64.b64encode(png).decode("ascii")})
 
 
+async def upload_skin_async(png: bytes) -> bool:
+    """Browser only: :func:`upload_skin` without freezing the page."""
+    status, _ = await request_async("PUT", "/me/skin", {"data": base64.b64encode(png).decode("ascii")})
+    return status == 200
+
+
 def player_skin(name: str) -> Optional[tuple[str, bytes]]:
     """``(hash, PNG bytes)`` of an online player's potato, or ``None``."""
-    status, data = _request("GET", f"/players/{urllib.parse.quote(name, safe='')}/skin")
+    return _skin_result(*_request("GET", f"/players/{urllib.parse.quote(name, safe='')}/skin"))
+
+
+async def player_skin_async(name: str) -> Optional[tuple[str, bytes]]:
+    """Browser only: :func:`player_skin` without freezing the page."""
+    return _skin_result(*await request_async("GET", f"/players/{urllib.parse.quote(name, safe='')}/skin"))
+
+
+def _skin_result(status: int, data: Any) -> Optional[tuple[str, bytes]]:
     if status == 200 and isinstance(data, dict) and isinstance(data.get("data"), str):
         try:
             return str(data.get("skin", "")), base64.b64decode(data["data"], validate=True)
