@@ -206,7 +206,7 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
                         records.add(climb.score, app.name, "RisingOil", "Normal", day)
             if client:
                 client.send_update(climb.x, 0, 0, not climb.dead, climb.score, dist=max(0.0, climb.y),
-                                   force=climb.dead)
+                                   force=climb.dead, oil=climb.oil)
 
         if climb.dead:
             dead_for += dt
@@ -266,18 +266,19 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
             if climb.shield:
                 gfx.circle(canvas, (80, 220, 255), (int(ox + climb.x), sy(climb.y) - 24), 40, 3)
 
-        # your own oil (while watching someone else it is not their oil, so it is hidden)
-        surface_y = sy(climb.oil)
+        # the oil of whoever the camera follows: every potato has its own
+        level = climb.oil if watched is None else watched.get("curr_oil")   # None: an old server
+        surface_y = None if level is None else sy(level)
         left, right = float(ox), float(ox + int(oil.WIDTH))
         feet_now = None if climb.dead or watched is not None else (ox + climb.x, float(sy(climb.y)))
-        effects.update(dt, surface_y=surface_y if watched is None else None, left=left, right=right, h=h,
-                       player=feet_now, rocketing=rocketing and climb.vy > 6)
+        effects.update(dt, surface_y=surface_y, left=left, right=right, h=h, player=feet_now,
+                       rocketing=rocketing and climb.vy > 6)
         if climb.vy <= 6:
             rocketing = False
-        if watched is None:
+        if surface_y is not None:
             effects.draw_oil(canvas, surface_y, left, right)
-        effects.draw_particles(canvas, surface_y if watched is None else None)
-        if watched is None:
+        effects.draw_particles(canvas, surface_y)
+        if surface_y is not None:
             effects.draw_glow(canvas, surface_y, left, right)
 
         if ink > 0:

@@ -161,8 +161,8 @@ class OilFX:
                player: Optional[tuple[float, float]] = None, rocketing: bool = False) -> None:
         """Advance everything by ``dt`` seconds.
 
-        ``surface_y``: where the oil surface is on screen (``None`` = not shown, e.g. while watching somebody
-        else), ``player``: the potato's feet on screen while it is climbing, ``rocketing``: a rocket is carrying it.
+        ``surface_y``: where the oil surface is on screen (``None`` = not shown: the height of the oil
+        of the potato being watched is unknown), ``player``: the potato's feet on screen while it is climbing, ``rocketing``: a rocket is carrying it.
         """
         dt = min(dt, 0.1)
         self.t += dt

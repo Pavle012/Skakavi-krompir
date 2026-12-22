@@ -915,7 +915,8 @@ class MultiplayerSession:
         # ``in_round`` is False for someone who joined mid-round and is waiting for the next one.
         self.players[player_id] = {"id": player_id, "name": "Unknown", "x": 100, "y": -1000, "rot": 0,
                                    "dist": -sim.START_SCROLL, "alive": True, "ready": False, "score": 0,
-                                   "is_admin": False, "in_round": False, "wins": 0}
+                                   "is_admin": False, "in_round": False, "wins": 0,
+                                   "oil": oil.OIL_START}
         self.dirty = True
         return player_id
 
@@ -944,7 +945,7 @@ class MultiplayerSession:
         if player is None:
             return
         score = max(0, int(height // oil.PX_PER_METRE) - LATE_JOIN_SCORE_SLACK)
-        player.update(in_round=True, alive=True, ready=False, dist=height, score=score)
+        player.update(in_round=True, alive=True, ready=False, dist=height, score=score, oil=height + oil.OIL_START)
         self.contenders.add(player_id)
         self.dirty = True
 
@@ -1082,6 +1083,9 @@ class MultiplayerSession:
         dist = _finite(packet.get("dist"), -sim.START_SCROLL * 2, MAX_WORLD_DIST)
         if dist is not None:
             player["dist"] = dist
+        surface = _finite(packet.get("oil"), oil.OIL_START, MAX_WORLD_DIST)
+        if surface is not None:
+            player["oil"] = surface   # Rising Oil: every potato has its own oil; whoever watches them draws it
         alive = packet.get("alive")
         if alive is False:
             player["alive"] = False
@@ -1096,7 +1100,7 @@ class MultiplayerSession:
         self.round_id += 1
         for player in self.players.values():
             start = 0 if self.mode == "oil" else -sim.START_SCROLL
-            player.update(ready=False, alive=True, score=0, dist=start, in_round=True)
+            player.update(ready=False, alive=True, score=0, dist=start, in_round=True, oil=oil.OIL_START)
             if self.match_over:
                 player["wins"] = 0
         self.match_over = False
