@@ -12,6 +12,10 @@ A Flappy Bird-like game about a jumping potato.
   </a>
 </p>
 
+## Instant play
+
+Play on [skakavi-krompir.kubabin.dev](https://skakavi-krompir.kubabin.dev)
+
 ## Download
 
 The latest stable version is on the [Releases](https://github.com/Pavle012/Skakavi-krompir/releases) page.
