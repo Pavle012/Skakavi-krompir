@@ -32,6 +32,20 @@ downloads the build for your system, replaces the game and restarts it. On Linux
 *Settings > About & Updates* shows the version, has a **Check for updates now** button and a switch to turn the
 check at launch off. When running from source, updates are done with `git pull`.
 
+## Android
+
+Releases include `Skakavi-Krompir-Android.apk` (Android 7 or newer). Everything needed to play is inside it, so it
+works offline; accounts, leaderboards and multiplayer need a connection. Scores made offline with an account are
+saved to it at the next launch with a connection, but don't appear on the public leaderboard.
+
+Build it with `python tools/build_android.py` (needs a JDK and the Android SDK). CI builds it on every push to
+`main`. To let new versions install over old ones, create a signing key once, keep a backup of it, and add the
+repository secrets `ANDROID_KEYSTORE_BASE64` (`base64 -w0 skakavi.jks`) and `ANDROID_KEYSTORE_PASSWORD`:
+
+```bash
+keytool -genkeypair -keystore skakavi.jks -alias skakavi -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Pavle012"
+```
+
 ## Running from source
 
 ```bash

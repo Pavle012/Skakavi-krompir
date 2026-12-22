@@ -241,6 +241,31 @@ def origin() -> str:
     return str(_window().location.origin)
 
 
+def is_app() -> bool:
+    """True inside the Android app (see ``android/``), which provides ``window.SkakaviNative``."""
+    # ask in JavaScript: bool() of a JavaScript object raises in Pygbag
+    return IS_WEB and str(_window().eval("window.SkakaviNative ? 'app' : ''")) == "app"
+
+
+def api_base() -> str:
+    """Where the online service is: the app is told, a web page is served by it."""
+    if is_app():
+        return str(_window().eval("window.SKAKAVI_API"))
+    return origin()
+
+
+def app_load(key: str) -> str:
+    return str(_window().SkakaviNative.load(key))
+
+
+def app_save(key: str, data: str) -> None:
+    _window().SkakaviNative.save(key, data)
+
+
+def app_minimize() -> None:
+    _window().SkakaviNative.minimize()
+
+
 def location_hash() -> str:
     """The part of the page address after ``#`` (an invite link carries ``join=<lobby id>`` there)."""
     try:
@@ -330,6 +355,8 @@ def _request_args(method: str, url: str, payload: Optional[dict], params: Option
 
         url += "?" + urlencode({k: v for k, v in params.items() if v is not None})
     headers = dict(headers or {})
+    if is_app():
+        headers["ngrok-skip-browser-warning"] = "1"
     body = ""
     if payload is not None:
         headers["Content-Type"] = "application/json"

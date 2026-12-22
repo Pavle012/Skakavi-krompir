@@ -3,12 +3,17 @@
 While the game runs, its files sit in a temporary *workspace* (which the rest of the game treats as the
 data directory). Signing in downloads the account's files into it; changes are uploaded every few seconds
 and on exit. Guests get the same workspace, which is thrown away when the game closes.
+
+The Android app must work offline, so there the workspace is also kept on the phone (one save per account,
+one for guests). ``synced`` remembers what each file looked like when it last matched the server: a file
+that has changed since then wins over the server's copy at the next sign-in, and is uploaded.
 """
 
 from __future__ import annotations
 
 import atexit
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -33,6 +38,10 @@ _user: Optional[str] = None  # set only after a successful download: nothing is 
 _sent: dict[str, object] = {}  # path -> stamp of what the server has
 _lock = threading.Lock()
 _next = 0.0
+GUEST = "guest"
+_slot = GUEST  # Android app: whose save is in the workspace
+_synced: dict[str, str] = {}  # Android app: path -> hash of the content the server has
+_saved: object = None
 
 
 def start() -> None:
@@ -47,6 +56,8 @@ def start() -> None:
     _sent.clear()
     if not web.IS_WEB:
         atexit.register(_cleanup)
+    if web.is_app():
+        _load_device(friends_client.remembered_login().get("username") or GUEST)
 
 
 def _cleanup() -> None:
@@ -107,10 +118,13 @@ def pull() -> bool:
         return False
     if _user == name:
         return True
+    if web.is_app() and name != _slot:
+        _load_device(name)
     status, data = friends_client._request("GET", "/sync")
     if status != 200 or not isinstance(data, dict):
         return False
     remote = data.get("files", {})
+    changed, deleted = _offline_changes() if web.is_app() else ({}, [])
     _sent.clear()
     if not remote:
         _import_old_data()
@@ -119,10 +133,19 @@ def pull() -> bool:
             _write(path, base64.b64decode(encoded))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             print(f"[Cloud] could not load {path}: {exc}")
+    for path, content in changed.items():
+        _write(path, content)
+    for path in deleted:
+        if path in remote:
+            _sent[path] = (0, 0)  # gone here: the next push deletes it there too
+            try:
+                os.remove(os.path.join(_workspace, *path.split("/")))
+            except OSError:
+                pass
     settings.load(force=True)
     local = _local_files(_workspace)
     # What matches the server needs no upload. Merged files and local-only files go up with the next push.
-    _sent.update({p: _stamp(f) for p, f in local.items() if p in remote and p != SCORES})
+    _sent.update({p: _stamp(f) for p, f in local.items() if p in remote and p != SCORES and p not in changed})
     _user = name
     push(wait=True)
     return True
@@ -145,6 +168,60 @@ def _import_old_data() -> None:
         _write(name, data)
     with open(marker, "w", encoding="utf-8") as fh:
         fh.write(friends_client.current_user() or "")
+
+
+def _hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _load_device(slot: str) -> None:
+    """Android app: put what the phone kept for ``slot`` into the workspace."""
+    global _slot, _synced, _saved
+    _slot, _synced, _saved = slot, {}, None
+    try:
+        stored = json.loads(web.app_load(slot) or "{}")
+        for name, encoded in stored.get("files", {}).items():
+            _write(name, base64.b64decode(encoded))
+        _synced = dict(stored.get("synced", {}))
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        print(f"[Cloud] could not load the phone's save: {exc}")
+
+
+def save_device() -> None:
+    """Android app: keep the workspace on the phone, if anything changed since the last time."""
+    global _saved
+    if not web.is_app():
+        return
+    try:
+        local = _local_files(_workspace)
+        stamps = {name: _stamp(path) for name, path in local.items()}
+        state = (_slot, stamps, dict(_sent))
+        if state == _saved:
+            return
+        files = {name: _read(name, path) for name, path in local.items()}
+        for name, data in files.items():
+            if _sent.get(name) == stamps[name]:
+                _synced[name] = _hash(data)
+        if _user:  # a deletion the server already knows about
+            for name in [n for n in _synced if n not in local and n not in _sent]:
+                del _synced[name]
+        encoded = {name: base64.b64encode(data).decode("ascii") for name, data in files.items()}
+        web.app_save(_slot, json.dumps({"files": encoded, "synced": _synced}))
+        _saved = state
+    except OSError as exc:
+        print(f"[Cloud] could not save on the phone: {exc}")
+
+
+def _offline_changes() -> tuple[dict[str, bytes], list[str]]:
+    """Files changed and deleted since they last matched the server (scores are merged, so not listed)."""
+    local = _local_files(_workspace)
+    changed = {}
+    for name, path in local.items():
+        if name != SCORES and name in _synced:
+            data = _read(name, path)
+            if _hash(data) != _synced[name]:
+                changed[name] = data
+    return changed, [name for name in _synced if name != SCORES and name not in local]
 
 
 def _collect() -> tuple[dict[str, str], list[str], dict[str, object]]:
@@ -221,3 +298,4 @@ def tick() -> None:
     if time.monotonic() >= _next:
         _next = time.monotonic() + INTERVAL
         push()
+        save_device()

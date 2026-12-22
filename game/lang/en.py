@@ -153,6 +153,7 @@ STRINGS = {
     "lose.score_mismatch": "Server counted {server} points (you had {local})",
     "menu.server_mismatch": "Online scores are off: the server runs a different game version",
     "name.guest_note": "Without an account nothing is saved.",
+    "name.guest_note_app": "Without an account your data stays on this phone.",
     "loading.connecting": "Connecting to the server…",
     "loading.signing_in": "Signing in…",
     "loading.cloud": "Loading your cloud save…",

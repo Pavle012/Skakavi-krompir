@@ -165,7 +165,7 @@ async def _getname() -> str:
         checkbox(remember_rect, t("name.remember"), remember, "remember")
 
         if not online and not error:
-            screen.blit(pygame_ui.font(14).render(t("name.guest_note"), True, (255, 205, 130)), (box.x + 24, y + 66))
+            screen.blit(pygame_ui.font(14).render(t("name.guest_note_app" if web.is_app() else "name.guest_note"), True, (255, 205, 130)), (box.x + 24, y + 66))
         if error:
             screen.blit(pygame_ui.font(16).render(error, True, (255, 150, 130)), (box.x + 24, y + 66))
 

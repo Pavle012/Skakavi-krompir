@@ -162,8 +162,15 @@ jobs:
           name: game-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/*
 
+  android:
+    needs: test
+    permissions:
+      contents: read
+    uses: ./.github/workflows/android.yml
+    secrets: inherit
+
   release:
-    needs: build
+    needs: [build, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -184,3 +191,4 @@ jobs:
             dist/game-windows-latest-x64/*
             dist/game-ubuntu-latest-x64/*
             dist/game-ubuntu-latest-aarch64/*
+            dist/android-apk/*

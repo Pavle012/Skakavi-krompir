@@ -31,6 +31,7 @@ from datetime import date
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from game import oil, sim
@@ -248,6 +249,10 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Skakavi Krompir service", lifespan=lifespan)
+# The Android app ships the game inside itself, so its requests come from this made-up origin.
+APP_ORIGIN = "https://appassets.androidplatform.net"
+app.add_middleware(CORSMiddleware, allow_origins=[APP_ORIGIN], allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
+                   allow_headers=["Authorization", "Content-Type", "ngrok-skip-browser-warning"])
 
 
 # ---------------------------------------------------------------------------

@@ -253,7 +253,7 @@ async def sync_cloud(app) -> None:
             button(t("cloud.retry"), BTN_GREEN, lambda: "retry"),
             button(t("cloud.offline"), BTN_RED, lambda: "offline")], on_esc=lambda: "offline")
         if choice != "retry":
-            return
+            break  # offline still needs a profile, from whatever data is here
     app.load_profile()
 
 

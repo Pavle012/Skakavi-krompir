@@ -19,8 +19,9 @@ from shared import dependencies, web
 if not web.IS_WEB:  # not available (or needed) in the browser
     import requests
 
-# The web build is served by server.py itself, so it talks to wherever it was loaded from.
-DIRECTORY_URL = web.origin() if web.IS_WEB else "https://dragon-honest-directly.ngrok-free.app"
+# The web build is served by server.py itself, so it talks to wherever it was loaded from
+# (the Android app carries the address with it).
+DIRECTORY_URL = web.api_base() if web.IS_WEB else "https://dragon-honest-directly.ngrok-free.app"
 TIMEOUT = 6
 
 _token: Optional[str] = None
@@ -341,7 +342,7 @@ _web_url: Optional[str] = None
 def web_url() -> str:
     """Where the browser version lives (empty when the server doesn't say); in the browser that is simply this page."""
     global _web_url
-    if web.IS_WEB:
+    if web.IS_WEB and not web.is_app():
         return web.origin().rstrip("/")
     if _web_url is None:
         status, data = _request("GET", "/health")

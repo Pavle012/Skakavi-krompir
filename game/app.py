@@ -401,12 +401,20 @@ class App:
         ]
         if not web.IS_WEB:
             buttons.append(menus.button(t("menu.quit"), pygame_ui.BTN_RED, lambda: "exit"))
-        if web.IS_WEB:
+        if web.IS_WEB and not web.is_app():
             buttons.append(menus.button(t("menu.get_app"), pygame_ui.BTN_GREEN, menus.get_desktop_app))
         _, right = menus.main_menu_footer(self)
+
+        def leave():
+            if not web.IS_WEB:
+                return "exit"
+            if web.is_app():  # Android's Back button on the main menu
+                web.app_minimize()
+            return None  # a web page can't close itself: quitting would only freeze it
+
         res = await menus.run_overlay(
             GAME_NAME, [], buttons, background=background, dim=30, wave_title=True,
-            on_esc=lambda: "exit", on_enter=open_play, per_frame=poll_discord,
+            on_esc=leave, on_enter=open_play, per_frame=poll_discord,
             footer_left=lambda: menus.main_menu_footer(self)[0], footer_right=right,
             footer_center=lambda: self.server_warning, scene=self.menu_scene, hud=hub, panel=False,
         )

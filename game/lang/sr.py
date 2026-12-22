@@ -141,6 +141,7 @@ STRINGS = {
     "lose.score_mismatch": "Server je izbrojao {server} poena (ti si imao {local})",
     "menu.server_mismatch": "Online rezultati su isključeni: server ima drugu verziju igre",
     "name.guest_note": "Bez naloga se ništa ne čuva.",
+    "name.guest_note_app": "Bez naloga podaci ostaju samo na ovom telefonu.",
     "loading.connecting": "Povezivanje sa serverom…",
     "loading.signing_in": "Prijavljivanje…",
     "loading.cloud": "Učitavanje sačuvanih podataka…",
