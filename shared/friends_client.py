@@ -69,6 +69,11 @@ def current_user() -> Optional[str]:
     return _username if _token else None
 
 
+def auth_token() -> Optional[str]:
+    """For websockets, which send it as their first message."""
+    return _token
+
+
 def is_signed_in() -> bool:
     return bool(_token)
 

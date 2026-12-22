@@ -532,7 +532,8 @@ async def show_online_players(app) -> Optional[tuple]:
         if not players:
             await message(t("social.players_title"), [t("social.alone"), t("social.alone2")])
             return None
-        rows = [(p["name"], t("social.status_friend") if p.get("friend") else t("social.status_stranger")) for p in players]
+        rows = [(p["name"], t("social.playing") if p.get("playing")
+                 else t("social.status_friend") if p.get("friend") else t("social.status_stranger")) for p in players]
         sel = await pygame_ui.draw_scrollable_list(
             t("social.players_title"), rows, [(t("mp.col_player"), 0.6), (t("mp.col_state"), 0.4)],
             action_buttons_per_row=[
@@ -547,6 +548,8 @@ async def show_online_players(app) -> Optional[tuple]:
         if action == "watch":
             if player.get("session"):
                 return ("spectate", player["session"])
+            if player.get("playing"):
+                return ("watch_live", name)
             await message(t("mp.watch"), [t("mp.not_hosting", name=name)])
         elif action == "add":
             if player.get("friend"):

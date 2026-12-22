@@ -28,7 +28,7 @@ import urllib.request
 import uuid
 from collections import defaultdict, deque
 from datetime import date
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
@@ -296,14 +296,16 @@ PRESENCE_TTL = 20
 INVITE_TTL = 600
 presence: dict[str, float] = {}
 user_skins: dict[str, tuple[str, str]] = {}  # online player -> (short hash, base64 PNG) of their potato
+live_runs: dict[str, "LiveRun"] = {}  # username -> the solo game they are streaming
 
 
 def online_users() -> list[str]:
     cutoff = time.time() - PRESENCE_TTL
     for name in [n for n, seen in presence.items() if seen < cutoff]:
         presence.pop(name, None)
-        user_skins.pop(name, None)
-    return sorted(presence, key=str.lower)
+        if name not in live_runs:
+            user_skins.pop(name, None)
+    return sorted(set(presence) | set(live_runs), key=str.lower)   # whoever is playing is online too
 
 
 def _notify_friends_online(username: str) -> None:
@@ -746,6 +748,7 @@ def lobby_state(user: str = Depends(current_user)):
             "SELECT target FROM friend_requests WHERE requester = ? AND status = 'pending'", (user,))}
         hosting = dict(conn.execute("SELECT owner, session_id FROM hosts WHERE session_id IS NOT NULL").fetchall())
     players = [{"name": name, "friend": name in friends, "hosting": name in hosting,
+                "playing": name in live_runs and live_runs[name].run is not None,   # anyone may watch
                 # only friends get to see the lobby's id (to watch it); others join through invites or open lobbies
                 "session": hosting[name] if name in friends and name in hosting else None,
                 "incoming": name in incoming, "requested": name in outgoing,
@@ -1132,6 +1135,163 @@ class SessionIn(BaseModel):
 class SessionEnd(BaseModel):
     session_id: str
     admin_key: str
+
+
+# ----- live solo games: seed + inputs, which watchers re-simulate ------------------------------------
+MAX_LIVE_STEPS = 60 * 60 * 60   # an hour
+MAX_LIVE_WATCHERS = 50
+MAX_LIVE_MESSAGE = 20_000
+
+
+class LiveRun:
+    def __init__(self) -> None:
+        self.run: Optional[dict] = None
+        self.watchers: set[asyncio.Queue] = set()
+        self.replaced = False
+        self.clear()
+
+    def clear(self) -> None:
+        self.steps = 0
+        self.jumps: list[int] = []
+        self.moves: list[list[int]] = []
+        self.ended = False
+
+    def publish(self, message: dict) -> None:
+        for box in list(self.watchers):
+            if box.full():   # too slow to keep up: cut it loose
+                self.watchers.discard(box)
+                box.get_nowait()
+                box.put_nowait(None)
+            else:
+                box.put_nowait(message)
+
+    def snapshot(self) -> list[dict]:
+        """What somebody who starts watching now needs."""
+        if self.run is None:
+            return []
+        out: list[dict] = [{"type": "start", "run": self.run},
+               {"type": "ticks", "steps": self.steps, "jumps": list(self.jumps), "moves": list(self.moves)}]
+        return out + ([{"type": "end"}] if self.ended else [])
+
+    def handle(self, message: dict) -> None:
+        """One message from the player; anything malformed is ignored."""
+        kind = message.get("type")
+        if kind == "start":
+            run = message.get("run")
+            if not isinstance(run, dict) or run.get("mode") not in ("classic", "oil") or not isinstance(
+                    run.get("seed"), int) or len(json.dumps(run)) > 1000:
+                return
+            self.clear()
+            self.run = run
+            self.publish({"type": "start", "run": run})
+        elif self.run is None or self.ended:
+            return
+        elif kind == "end":
+            self.ended = True
+            self.publish({"type": "end"})
+        elif kind == "ticks":
+            steps, jumps, moves = message.get("steps"), message.get("jumps"), message.get("moves")
+            if not (type(steps) is int and self.steps < steps <= MAX_LIVE_STEPS and isinstance(jumps, list)
+                    and isinstance(moves, list)):
+                return
+
+            def fresh(i: Any) -> bool:
+                return type(i) is int and self.steps <= i < steps
+
+            if not (all(fresh(i) for i in jumps) and all(
+                    isinstance(m, list) and len(m) == 2 and fresh(m[0]) and m[1] in (-1, 0, 1) for m in moves)):
+                return
+            self.steps = steps
+            self.jumps += jumps
+            self.moves += moves
+            self.publish({"type": "ticks", "steps": steps, "jumps": jumps, "moves": moves})
+
+
+async def _live_hello(websocket: WebSocket) -> tuple[Optional[str], dict]:
+    """Accept, and read the first message: ``(signed-in user or None, message)``."""
+    await websocket.accept()
+    hello = json.loads(await asyncio.wait_for(websocket.receive_text(), 10))
+    token = hello.get("token") if isinstance(hello, dict) else None
+    user = user_from_header(f"Bearer {token}") if isinstance(token, str) else None
+    if not user:
+        await websocket.close(code=1008)
+    return user, hello if isinstance(hello, dict) else {}
+
+
+@app.websocket("/live/publish")
+async def live_publish(websocket: WebSocket):
+    try:
+        user, _ = await _live_hello(websocket)
+    except Exception:
+        return
+    if not user:
+        return
+    old = live_runs.get(user)
+    mine = LiveRun()
+    if old:   # the same account started elsewhere: its watchers follow the new game
+        old.replaced = True
+        mine.watchers = old.watchers
+    live_runs[user] = mine
+    try:
+        while not mine.replaced:
+            text = await websocket.receive_text()
+            if len(text) > MAX_LIVE_MESSAGE:
+                break
+            message = json.loads(text)
+            if isinstance(message, dict):
+                presence[user] = time.time()
+                mine.handle(message)
+    except Exception:
+        pass   # disconnected or nonsense: either way the game is over
+    finally:
+        if live_runs.get(user) is mine:
+            live_runs.pop(user)
+            mine.publish({"type": "gone"})
+
+
+@app.websocket("/live/watch")
+async def live_watch(websocket: WebSocket):
+    try:
+        user, hello = await _live_hello(websocket)
+    except Exception:
+        return
+    if not user:
+        return
+    name = str(hello.get("name"))
+    target = live_runs.get(name)
+    if target is None or len(target.watchers) >= MAX_LIVE_WATCHERS:
+        await websocket.send_text(json.dumps({"type": "gone"}))
+        await websocket.close()
+        return
+    box: asyncio.Queue = asyncio.Queue(maxsize=200)
+    for message in target.snapshot():
+        box.put_nowait(message)
+    target.watchers.add(box)
+
+    async def forward() -> None:
+        while (message := await box.get()) is not None:
+            await websocket.send_text(json.dumps(message))
+            if message["type"] == "gone":
+                return
+
+    async def until_closed() -> None:
+        while True:
+            await websocket.receive_text()
+
+    tasks = [asyncio.create_task(forward()), asyncio.create_task(until_closed())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        current = live_runs.get(name)
+        if current:
+            current.watchers.discard(box)
+        try:
+            await websocket.close()
+        except Exception:
+            pass
 
 
 @app.post("/multiplayer/sessions")

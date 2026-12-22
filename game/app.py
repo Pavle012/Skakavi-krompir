@@ -39,9 +39,10 @@ from game import (
     sim,
     social,
     updates,
+    watch,
 )
 from game.i18n import set_language, t
-from shared import dependencies, friends_client, multiplayer, web
+from shared import dependencies, friends_client, live, multiplayer, web
 from shared.discord_presence import DiscordPresence
 from shared.version import GAME_NAME
 
@@ -77,6 +78,7 @@ class App:
         self.remote_skins: Optional[mpview.RemoteSkins] = None  # other players' potatoes
         self.menu_bg: Optional[fx.AmbientBackground] = None
         self.social = social.Hub()  # who is online, popups, missed notifications
+        self.live_publisher: Optional[live.Publisher] = None  # our solo game, for whoever watches
         self.menu_scene: Optional[social.PotatoSky] = None
         self.powerup_types: list = []
         self.sounds: dict[str, Optional[pygame.mixer.Sound]] = {}
@@ -282,6 +284,8 @@ class App:
             if await menus.watch_session(self, res[1]) == "start":
                 return self._multiplayer_setup()
             return None
+        if isinstance(res, tuple) and res[0] == "watch_live":
+            return "exit" if await self.watch_live(res[1]) == "exit" else None
         if isinstance(res, tuple) and res[0] == "host_invite":
             if await menus.host_and_invite(self, res[1]) == "start":
                 return self._multiplayer_setup()
@@ -340,6 +344,7 @@ class App:
     # Menus
     # ------------------------------------------------------------------
     async def main_menu(self):
+        self.stop_publishing()
         while True:
             res = await self._main_menu_once()
             if res != "reload":
@@ -595,6 +600,10 @@ class App:
             ghost = sim.Run(replays.config_of(setup.ghost), self.powerup_types)
             ghost_jumps = set(setup.ghost["inputs"])
 
+        publisher = None
+        if not replay and not mp:
+            publisher = self.publish({"mode": "classic", "seed": cfg.seed, "config": cfg.to_dict(),
+                                      "version": sim.sim_version(self.powerup_types)})
         pipe_color = sim.pipe_color(cfg.seed)
         fx_particles = particles.ParticleManager()
         fx_power = powerfx.PowerupFX()
@@ -936,12 +945,18 @@ class App:
                         jump_latch = False
                         if jump:
                             inputs.append(run.steps)
+                    if publisher:
+                        publisher.step(run.steps, jump)
                     handle_events(run.step(jump))
                     fx_power.on_step(run)
                     if ghost is not None and not ghost.dead:
                         ghost.step(ghost.steps in ghost_jumps)
+                if publisher:
+                    publisher.flush()
                 if run.dead and not dying:
                     begin_death()
+                if publisher and run.dead:
+                    publisher.end()
             else:
                 if tumble:
                     tumble.update(dt)
@@ -975,6 +990,42 @@ class App:
                     self._mp_died(run)
                 else:
                     return await self._finish_run(setup, run, inputs, record_kind)
+
+    def publish(self, run: dict) -> Optional[live.Publisher]:
+        """Announce a solo run so that others can watch it (signed-in players only; never blocks)."""
+        token = friends_client.auth_token()
+        if not token:
+            return None
+        if self.live_publisher is None or self.live_publisher.closed:
+            self.live_publisher = live.Publisher(token)
+        self.live_publisher.start(run)
+        return self.live_publisher
+
+    def stop_publishing(self) -> None:
+        if self.live_publisher is not None:
+            self.live_publisher.close()
+            self.live_publisher = None
+
+    async def watch_live(self, name: str) -> Optional[str]:
+        """Watch ``name``'s solo games until we (or they) leave. Returns ``"exit"`` to quit the game."""
+        token = friends_client.auth_token()
+        if not token:
+            return None
+        viewer = live.Viewer(name, token)
+        skin = self.social.skin_raw.get(name)
+        sprites = self.remote_skins.sprites(f"live:{name}", skin[1] if skin else None)
+        self.discord.update(t("presence.replay"))
+        try:
+            while True:
+                viewer.poll()
+                if viewer.run and viewer.run.get("mode") == "oil" and not viewer.gone:
+                    outcome = await oilmode.play(self, viewer.run["seed"], live=viewer, sprites=sprites)
+                else:
+                    outcome = await watch.classic(self, viewer, sprites)
+                if outcome != "switch":
+                    return "exit" if outcome == "exit" else None
+        finally:
+            viewer.close()
 
     async def _finish_run(self, setup: RunSetup, run: sim.Run, inputs: list[int], record_kind: Optional[str]) -> str:
         """After the death animation: store the score, submit it and show the end screen."""

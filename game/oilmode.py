@@ -7,9 +7,10 @@ import math
 
 import pygame
 
-from game import controls, display, gfx, menus, mpview, oil, oilfx, pygame_ui, records, settings, sim
+from game import controls, display, gfx, menus, mpview, oil, oilfx, pygame_ui, records, settings, sim, watch
 from game.i18n import t
 from shared import web
+from shared.live import Pacer
 
 COLORS = {"normal": (196, 168, 120), "crumble": (150, 105, 80), "butter": (255, 224, 90),
           "bouncy": (100, 210, 130), "moving": (120, 170, 235)}
@@ -31,15 +32,23 @@ def _buttons(canvas) -> dict[str, pygame.Rect]:
 
 
 async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_height: float = 0.0,
-               spectate: bool = False) -> str:
+               spectate: bool = False,
+               live=None, sprites=None) -> str:
     """One round. Returns ``"restart"``, ``"menu"`` or ``"exit"``.
 
+    ``live``: watch somebody's solo climb (a :class:`shared.live.Viewer`), drawn with their ``sprites``.
     ``start_height``: arrive in a round that is already running (multiplayer). ``spectate``: only watch it.
     """
     client = app.mp_client if multiplayer else None
     climb = oil.Climb(seed, start_height if client else 0.0)
     if client and spectate:
         climb.dead = True   # watching: same screen as after dying, minus the potato
+    pacer = Pacer()
+    number = live.number if live else 0
+    live_move = 0
+    publisher = None
+    if live:
+        sprites = sprites or app.sprites
     s = settings.load()
     fingers: dict[int, tuple[int, int]] = {}
     touch = web.IS_WEB
@@ -53,6 +62,8 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
     if client:
         client.round_result = None
         client.attacks.clear()
+    if not client and not live:
+        publisher = app.publish({"mode": "oil", "seed": seed})
     app.discord.update(t("presence.mp_play") if client else t("presence.playing", mode=t("mode.RisingOil")))
     app.clock.tick()
 
@@ -77,6 +88,14 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
         for event in display.events():
             if event.type == pygame.QUIT:
                 return "exit"
+            if live:
+                left_click = event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+                action = app.controls.classify(event)
+                if action == controls.PAUSE or (left_click and watch.leave_button().collidepoint(event.pos)):
+                    return "menu"
+                if action == controls.FULLSCREEN:
+                    app.toggle_fullscreen()
+                continue
             if event.type in (pygame.FINGERDOWN, pygame.FINGERMOTION):
                 touch = True
                 pos = display.finger_pos(event)
@@ -150,6 +169,19 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
             if not move:
                 move = hat or (1 if axis > 0.4 else -1 if axis < -0.4 else 0)
 
+        if live:
+            live.poll()
+            if live.number != number:
+                return "switch"   # the next run (of any mode)
+            for _ in range(pacer.take(climb.steps, live.steps, dt, live.ended)):
+                if climb.dead:
+                    break
+                live_move = live.move_at(climb.steps, live_move)
+                ev = climb.step(live_move, climb.steps in live.jumps)
+                if ev.died:
+                    app.play_sound("death")
+                    effects.death(ox_now + climb.x, h_now * 0.62 - (climb.oil - climb.y))
+
         others = {}
         if client:
             if client.should_start_game:
@@ -175,12 +207,14 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
                 key = "oil.match_won" if client.round_result["match"] else "oil.round_won"
                 over = t(key, name=t("mp.you") if won else name)
 
-        if not climb.dead and not over:
+        if not climb.dead and not over and not live:
             acc += dt
             leader = max((p["curr_dist"] for p in others.values()), default=0.0)
             while acc >= oil.STEP and not climb.dead:
                 acc -= oil.STEP
                 was_grounded, fall, had_shield = climb.ground is not None, climb.vy, climb.shield
+                if publisher:
+                    publisher.step(climb.steps, jump_latch, move)
                 ev = climb.step(move, jump_latch, leader)
                 jump_latch = False
                 feet = (ox_now + climb.x, h_now * 0.62)
@@ -208,9 +242,13 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
                 client.send_update(climb.x, 0, 0, not climb.dead, climb.score, dist=max(0.0, climb.y),
                                    force=climb.dead, oil=climb.oil)
 
+        if publisher:
+            publisher.flush()
+            if climb.dead and dead_for == 0:
+                publisher.end()
         if climb.dead:
             dead_for += dt
-        if climb.dead and not client and dead_for >= DEATH_SPLASH:
+        if climb.dead and not client and not live and dead_for >= DEATH_SPLASH:
             choice = await menus.run_overlay(
                 t("oil.fried"), [t("oil.height", m=climb.score), t("hud.best", pb=max(best, climb.score))], [
                     menus.button(t("replay.again"), pygame_ui.BTN_GREEN, lambda: "restart"),
@@ -254,15 +292,15 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
                 gfx.circle(canvas, col, (int(cx), py - 24), 14)
                 _text(canvas, mark, 20, (255, 255, 255), (int(cx), py - 24))
 
-        def potato(sprites, x, y, label, canvas=canvas, ox=ox, sy=sy):
-            image = sprites.get(0)
+        def potato(skin, x, y, label, canvas=canvas, ox=ox, sy=sy):
+            image = skin.get(0)
             canvas.blit(image, image.get_rect(midbottom=(int(ox + x), sy(y) + 4)))
             _text(canvas, label, 16, (255, 255, 255), (int(ox + x), sy(y) - int(oil.BODY_H) - 16))
 
         for pid, p in others.items():
             potato(app.remote_skins.sprites(pid, client.skins.get(pid)), p["curr_x"], p["curr_dist"], p["name"])
         if not climb.dead:
-            potato(app.sprites, cam_x, climb.y, t("mp.you") if client else "")
+            potato(sprites if live else app.sprites, cam_x, climb.y, live.name if live else t("mp.you") if client else "")
             if climb.shield:
                 gfx.circle(canvas, (80, 220, 255), (int(ox + climb.x), sy(climb.y) - 24), 40, 3)
 
@@ -289,9 +327,9 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
             canvas.blit(layer, (0, 0))
 
         _text(canvas, t("oil.height", m=climb.score), 30, (255, 255, 255), (w // 2, 28))
-        if not client:
+        if not client and not live:
             _text(canvas, t("hud.best", pb=max(best, climb.score)), 18, (210, 210, 225), (w // 2, 56))
-        if climb.steps < 240 and not climb.dead:
+        if climb.steps < 240 and not climb.dead and not live:
             _text(canvas, t("oil.hint"), 18, (255, 230, 120), (w // 2, 90))
         if notice_time > 0:
             _text(canvas, notice, 26, (255, 230, 120), (w // 2, 130))
@@ -313,7 +351,10 @@ async def play(app, seed: int, *, multiplayer: bool = False, day=None, start_hei
                                             status=[] if client.spectator else [t("oil.height", m=climb.score)],
                                             my_ready=bool(me.get("ready")), is_host=client.is_admin,
                                             mouse=mouse, hits=hits, watcher=client.spectator)
-        if touch and not climb.dead and not over:
+        if live:
+            _text(canvas, watch.status(live), 22, (255, 230, 120), (w // 2, 60))
+            watch.draw_leave()
+        if touch and not live and not climb.dead and not over:
             for name, rect in _buttons(canvas).items():
                 pygame_ui.draw_rounded_rect(canvas, (30, 30, 45), rect, radius=18, border=2,
                                             border_color=(200, 200, 230))
