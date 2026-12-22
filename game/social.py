@@ -584,9 +584,9 @@ class PotatoSky:
         return icons
 
     def _can_watch(self, name: str) -> bool:
-        """A friend who is hosting a lobby can be watched from here."""
+        """A friend who is hosting a lobby, or anybody who is playing solo, can be watched from here."""
         player = self.hub.player(name)
-        return bool(player and player.get("session"))
+        return bool(player and (player.get("session") or player.get("playing")))
 
     def _card_rect(self, name: str) -> pygame.Rect:
         x, y, _scale = self._pos.get(name, (self.size[0] / 2, self.size[1] / 2, 1.0))
@@ -660,9 +660,12 @@ class PotatoSky:
 
     def _card_action(self, pos, card: pygame.Rect) -> tuple:
         player = self.hub.player(self.card or "")
-        if player is not None and player.get("session") and self._watch_button(card).collidepoint(pos):
+        if (player is not None and (player.get("session") or player.get("playing"))
+                and self._watch_button(card).collidepoint(pos)):
             self.card = None
-            return (("spectate", player["session"]),)
+            if player.get("session"):
+                return (("spectate", player["session"]),)
+            return (("watch_live", player["name"]),)
         if player is None or not self._card_button(card).collidepoint(pos):
             return (None,)
         _label, _colors, enabled = self.hub.action_for(player)
@@ -784,10 +787,11 @@ class PotatoSky:
         pygame_ui.draw_rounded_rect(screen, (28, 32, 50), rect, radius=12, border=2,
                                     border_color=(46, 204, 113) if friend else (96, 120, 190))
         screen.blit(pygame_ui.fit_text(player["name"], rect.w - 28, 20, (245, 246, 252)), (rect.x + 14, rect.y + 10))
-        status = t("social.hosting") if player.get("hosting") else (t("social.friend") if friend else t("social.status_stranger"))
+        status = (t("social.hosting") if player.get("hosting") else t("social.playing") if player.get("playing")
+                  else t("social.friend") if friend else t("social.status_stranger"))
         screen.blit(pygame_ui.font(14).render(status, True, (255, 170, 90) if player.get("hosting") else (150, 210, 170)),
                     (rect.x + 14, rect.y + 36))
-        if player.get("session"):
+        if player.get("session") or player.get("playing"):
             watch = self._watch_button(rect)
             pygame_ui.draw_button(screen, watch, t("mp.watch"), (230, 126, 34), (211, 84, 0),
                                   self.hover.update("card-watch", watch.collidepoint(mouse), dt), 17, (255, 255, 255))

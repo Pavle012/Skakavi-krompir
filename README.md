@@ -62,6 +62,8 @@ Options: `--data-dir PATH` keeps settings, scores and replays in a custom folder
   three rounds take the match. In a lobby the host picks it with *Change mode*.
 - **Verified leaderboard**: the game submits your *inputs*; the server re-simulates them and records the score it
   computes itself. Leaderboards exist per mode and difficulty, plus a **Daily Challenge** with a shared seed.
+- **Watch friends and strangers play**: any signed-in player's solo game (Classic, Time Attack, Daily, Rising Oil) can be
+  watched live by anyone online: click their potato in the main menu.
 - **Replays & ghosts**: watch any saved replay (pause, speed, seek) or *Race* a ghost of it. The daily challenge
   automatically races your best run of the day.
 - **Record celebration**: beating your personal best or the world record plays a celebration animation instead of

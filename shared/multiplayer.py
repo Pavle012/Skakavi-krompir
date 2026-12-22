@@ -21,6 +21,7 @@ if not web.IS_WEB:  # needs raw sockets and ssl
     from shared import wsclient
 
 SEND_INTERVAL = 1 / 30  # state updates are throttled to 30 Hz
+OIL_SNAP_PX = 300.0   # a bigger jump in somebody's oil than this is not interpolated
 MAX_SKIN_BYTES = 30000  # keep in sync with server.MAX_SKIN_BYTES
 
 
@@ -179,17 +180,24 @@ class GameClient:
                 if p_id == self.client_id:
                     self.self_state = {**info, "id": p_id}
                     continue
+                surface = p.get("oil")   # None from a server that does not relay it
                 rp = self.remote_players.get(p_id)
                 if rp is None:
                     self.remote_players[p_id] = {
                         **info, "id": p_id,
                         "target_x": p["x"], "target_y": p["y"], "target_rot": p["rot"], "target_dist": dist,
                         "curr_x": p["x"], "curr_y": p["y"], "curr_rot": p["rot"], "curr_dist": dist,
+                        "target_oil": surface, "curr_oil": surface,
                     }
                 else:
                     rp.update(info, target_x=p["x"], target_y=p["y"], target_rot=p["rot"], target_dist=dist)
                     if not rp["in_round"]:
                         rp["curr_dist"] = dist
+                    old = rp.get("curr_oil")
+                    rp["target_oil"] = surface
+                    # a new round or a first value: jump there instead of sliding the oil across the screen
+                    if surface is None or old is None or not rp["in_round"] or abs(surface - old) > OIL_SNAP_PX:
+                        rp["curr_oil"] = surface
             for pid in [pid for pid in self.remote_players if pid not in active_ids]:
                 self.remote_players.pop(pid, None)
             for pid in [pid for pid in self.skins if pid not in active_ids]:
@@ -222,6 +230,8 @@ class GameClient:
             p["curr_y"] += (p["target_y"] - p["curr_y"]) * lerp_factor
             p["curr_rot"] += (p["target_rot"] - p["curr_rot"]) * lerp_factor
             p["curr_dist"] += (p["target_dist"] - p["curr_dist"]) * lerp_factor
+            if p.get("curr_oil") is not None and p.get("target_oil") is not None:
+                p["curr_oil"] += (p["target_oil"] - p["curr_oil"]) * lerp_factor
 
     @property
     def is_admin(self) -> bool:
@@ -246,7 +256,8 @@ class GameClient:
             row["state"] = player_state(row)
         return rows
 
-    def send_update(self, x, y, rot, alive, score, dist=None, force: bool = False) -> None:
+    def send_update(self, x, y, rot, alive, score, dist=None, force: bool = False,
+                    oil: Optional[float] = None) -> None:
         if self.spectator:
             return
         now = time.monotonic()
@@ -257,6 +268,8 @@ class GameClient:
                   "alive": alive, "score": score, "round": self.round_id}
         if dist is not None:
             packet["dist"] = round(dist, 1)
+        if oil is not None:
+            packet["oil"] = round(oil, 1)
         self.send(packet)
 
     def send_skin(self) -> None:
