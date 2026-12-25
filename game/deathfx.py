@@ -12,6 +12,12 @@ if not web.IS_WEB:
 _rng = random.Random()
 PHYSICS_STEP = 1 / 480
 
+# The potato can land on a pillar and stay there, so "it fell off the screen" cannot be the only way out.
+REST_SPEED = 5.0       # px/s
+REST_SPIN = 0.3        # rad/s
+REST_SECONDS = 0.75    # lying still this long ends the animation
+MAX_SECONDS = 5.0      # and nothing keeps it going longer than this (a normal fall takes under 3 s)
+
 
 class PymunkTumble:
     def __init__(self, run: sim.Run, sprite_size: tuple[int, int], center: tuple[float, float], angle_deg: float):
@@ -20,6 +26,8 @@ class PymunkTumble:
         self.space.iterations = 20
         self.space.sleep_time_threshold = math.inf
         self.accumulator = 0.0
+        self.age = 0.0
+        self.resting = 0.0
 
         for pipe in run.visible_pipes():
             x = pipe.x + run.scroll
@@ -45,6 +53,9 @@ class PymunkTumble:
         while self.accumulator >= PHYSICS_STEP:
             self.space.step(PHYSICS_STEP)
             self.accumulator -= PHYSICS_STEP
+            self.age += PHYSICS_STEP
+            still = self.body.velocity.length < REST_SPEED and abs(self.body.angular_velocity) < REST_SPIN
+            self.resting = self.resting + PHYSICS_STEP if still else 0.0
 
     @property
     def center(self) -> tuple[float, float]:
@@ -56,7 +67,8 @@ class PymunkTumble:
 
     @property
     def finished(self) -> bool:
-        return self.body.position.y > sim.HEIGHT + 100
+        return (self.body.position.y > sim.HEIGHT + 100
+                or self.resting >= REST_SECONDS or self.age >= MAX_SECONDS)
 
 
 class SimpleTumble:
