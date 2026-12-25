@@ -120,10 +120,7 @@ def parse_release(raw: object) -> Optional[Release]:
 def _get_json(url: str, timeout: float) -> object:
     import urllib.request
 
-    request = urllib.request.Request(url, headers={
-        "User-Agent": USER_AGENT, "Accept": "application/json",
-        "ngrok-skip-browser-warning": "1",  # the online service sits behind an ngrok tunnel
-    })
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.load(response)
 

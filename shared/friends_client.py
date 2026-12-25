@@ -21,7 +21,7 @@ if not web.IS_WEB:  # not available (or needed) in the browser
 
 # The web build is served by server.py itself, so it talks to wherever it was loaded from
 # (the Android app carries the address with it).
-DIRECTORY_URL = web.api_base() if web.IS_WEB else "https://dragon-honest-directly.ngrok-free.app"
+DIRECTORY_URL = web.api_base() if web.IS_WEB else "https://skakavi-krompir.kubabin.dev"
 TIMEOUT = 6
 
 _token: Optional[str] = None
@@ -151,7 +151,7 @@ def _request(method: str, path: str, payload: Optional[dict] = None, params: Opt
 async def request_async(method: str, path: str, payload: Optional[dict] = None,
                         params: Optional[dict] = None) -> tuple[int, Any]:
     """Browser only: :func:`_request` without freezing the page."""
-    headers = {"ngrok-skip-browser-warning": "1"}
+    headers: dict[str, str] = {}
     if _token:
         headers["Authorization"] = f"Bearer {_token}"
     return await web.http_async(method, _url(path), payload, params, headers)

@@ -50,8 +50,6 @@ public class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setAllowFileAccess(false);
-        // the free ngrok tunnel shows a warning page to anything that looks like a plain browser
-        settings.setUserAgentString(settings.getUserAgentString() + " SkakaviKrompirApp");
         web.addJavascriptInterface(new Bridge(), "SkakaviNative");
 
         web.setWebViewClient(new WebViewClient() {

@@ -32,7 +32,7 @@ ANDROID = os.path.join(ROOT, "android")
 OUT = os.path.join(ROOT, "build", "android")
 CACHE = os.path.join(ROOT, "build", "android-runtime")
 APK = os.path.join(ROOT, "dist", "Skakavi-Krompir-Android.apk")
-API_URL = os.environ.get("SKAKAVI_API_URL", "https://dragon-honest-directly.ngrok-free.app")
+API_URL = os.environ.get("SKAKAVI_API_URL", "https://skakavi-krompir.kubabin.dev")
 
 # The runtime the browser build loads, from a pinned commit of https://github.com/pygame-web/archives.
 # A new pygbag version needs a new list: run the APK and see which files it fails to find.

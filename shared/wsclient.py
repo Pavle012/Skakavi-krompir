@@ -176,6 +176,7 @@ def create_connection(url: str, timeout: float = 5, ssl_context: Optional[ssl.SS
     host_header = parsed.hostname if port == default_port else f"{parsed.hostname}:{port}"
     request = (
         f"GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "User-Agent: SkakaviKrompir\r\n"
         f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
     )
     try:

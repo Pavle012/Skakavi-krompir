@@ -355,8 +355,6 @@ def _request_args(method: str, url: str, payload: Optional[dict], params: Option
 
         url += "?" + urlencode({k: v for k, v in params.items() if v is not None})
     headers = dict(headers or {})
-    if is_app():
-        headers["ngrok-skip-browser-warning"] = "1"
     body = ""
     if payload is not None:
         headers["Content-Type"] = "application/json"
