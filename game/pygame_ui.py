@@ -114,22 +114,64 @@ def union_rect(rects):
 
 
 async def pick_file(title="Select File", filetypes=(("All files", "*.*"),)):
-    """Open a native OS file-picker dialog. Returns the path or ''."""
+    """Open a native file-picker dialog. Returns the path or ''.
+
+    On the desktop the dialog is a separate process (see :mod:`game.filedialog`), so this loop keeps
+    answering the window system while it is open.
+    """
     if web.IS_WEB:
         extensions = [p[1:] for _label, patterns in filetypes for p in patterns.split() if p != "*.*"]
         return await web.pick_file(title, extensions, t("common.cancel"))
+    from game import filedialog  # desktop only: the browser has no subprocesses
+
+    fullscreen = display.is_fullscreen()
+    display.set_fullscreen(False)  # a dialog would open behind a fullscreen game
     try:
-        import tkinter as tk
-        from tkinter import filedialog
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
-        path = filedialog.askopenfilename(title=title, filetypes=filetypes)
-        root.destroy()
-        return path or ""
-    except Exception as exc:  # tkinter missing or no display
-        print(f"File dialog error: {exc}")
-        return ""
+        with contextlib.closing(filedialog.Picker(title, filetypes)) as picker:
+            return await _wait_for_file(picker)
+    finally:
+        display.set_fullscreen(fullscreen)
+
+
+async def _wait_for_file(picker):
+    screen = get_screen()
+    background = screen.copy()
+    clock = pygame.time.Clock()
+    started = False
+    while True:
+        screen = display.canvas()
+        box = center_box(screen, min(560, screen.get_width() - 60), 200)
+        cancel = pygame.Rect(box.centerx - 80, box.bottom - 56, 160, 36)
+        screen.blit(background, (0, 0))
+        dim_overlay(screen)
+        draw_rounded_rect(screen, (30, 30, 45), box, radius=16, border=2, border_color=(100, 100, 160))
+        message = t("filedialog.unavailable" if picker.failed else "filedialog.waiting")
+        hint = t("filedialog.install" if picker.failed else "filedialog.hint")
+        blit_center(screen, fit_text(message, box.w - 30, 30), (box.centerx, box.y + 50))
+        blit_center(screen, fit_text(hint, box.w - 30, 18, (170, 170, 190)), (box.centerx, box.y + 92))
+        draw_button(screen, cancel, t("common.close" if picker.failed else "common.cancel"), *BTN_RED,
+                    hover_t=1.0 if cancel.collidepoint(display.mouse_pos()) else 0.0, size=16)
+        display.present()
+        clock.tick(display.FPS)
+        await asyncio.sleep(0)
+
+        for event in display.events():  # everything else aimed at the game is dropped, not replayed later
+            if event.type == pygame.QUIT:
+                pygame.event.post(pygame.event.Event(pygame.QUIT))
+                return ""
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                return ""
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and cancel.collidepoint(event.pos):
+                return ""
+
+        # The game captures the mouse while a button is held: start the dialog only once it is released.
+        if not started and not any(pygame.mouse.get_pressed()):
+            picker.start()
+            started = True
+        path = picker.poll() if started else None
+        if path is not None and not picker.failed:
+            display.events()  # drop whatever was typed or clicked while the dialog was closing
+            return path
 
 
 def _blink(timer_ms: float) -> bool:

@@ -1,4 +1,4 @@
-"""Settings screen (a pygame overlay; tkinter is only used for file pickers)."""
+"""Settings screen (a pygame overlay)."""
 
 import os
 import shutil
